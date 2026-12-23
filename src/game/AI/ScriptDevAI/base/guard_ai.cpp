@@ -43,11 +43,16 @@ void guardAI::Aggro(Unit* who)
 {
     if (m_creature->GetEntry() == CENARION_HOLD_INFANTRY)
     {
-        switch (urand(0, 2))
+        switch (urand(0, 7))
         {
-            case 0: DoScriptText(SAY_GUARD_SIL_AGGRO1, m_creature, who); break;
-            case 1: DoScriptText(SAY_GUARD_SIL_AGGRO2, m_creature, who); break;
-            case 2: DoScriptText(SAY_GUARD_SIL_AGGRO3, m_creature, who); break;
+            case 0: DoBroadcastText(SAY_GUARD_SIL_AGGRO1, m_creature, who); break;
+            case 1: DoBroadcastText(SAY_GUARD_SIL_AGGRO2, m_creature, who); break;
+            case 2: DoBroadcastText(SAY_GUARD_SIL_AGGRO3, m_creature, who); break;
+            case 3: DoBroadcastText(SAY_GUARD_SIL_AGGRO4, m_creature, who); break;
+            case 4: DoBroadcastText(SAY_GUARD_SIL_AGGRO5, m_creature, who); break;
+            case 5: DoBroadcastText(SAY_GUARD_SIL_AGGRO6, m_creature, who); break;
+            case 6: DoBroadcastText(SAY_GUARD_SIL_AGGRO7, m_creature, who); break;
+            case 7: DoBroadcastText(SAY_GUARD_SIL_AGGRO8, m_creature, who); break;
         }
     }
 }
@@ -93,6 +98,14 @@ void guardAI::DoReplyToTextEmote(uint32 textEmote)
         case TEXTEMOTE_RUDE:
         case TEXTEMOTE_CHICKEN: m_creature->HandleEmote(EMOTE_ONESHOT_POINT);  break;
     }
+}
+
+void guardAI_orgrimmar::Aggro(Unit* who)
+{
+    guardAI::Aggro(who);
+
+    if (roll_chance_i(10))
+        DoBroadcastText(SAY_GUARD_ORGRIMMAR_AGGRO, m_creature, who);
 }
 
 void guardAI_orgrimmar::ReceiveEmote(Player* player, uint32 textEmote)

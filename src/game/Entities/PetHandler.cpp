@@ -56,7 +56,86 @@ bool CheckPathToTarget(Unit* pet, Unit* target)
 
 void SendNoPathToOwner(Unit* pet)
 {
-    pet->SendPetActionFeedback(FEEDBACK_CANT_ATT_TARGET); // in wotlk need to end actual error
+    pet->SendPetActionFeedback(FEEDBACK_NO_PATH);
+}
+
+static bool IsSpellAimedAtEnemy(SpellEntry const* spellInfo)
+{
+    for (uint32 target : spellInfo->EffectImplicitTargetA)
+        if (IsUnitTargetTarget(target) && IsHostileTarget(target))
+            return true;
+    return false;
+}
+
+void CharmInfo::CastOrderedSpell(SpellEntry const* spellInfo, Unit* unit_target, bool boundToTarget)
+{
+    Unit* petUnit = m_unit;
+    Pet* pet = petUnit->IsCreature() && static_cast<Creature*>(petUnit)->IsPet() ? static_cast<Pet*>(petUnit) : nullptr;
+
+    petUnit->clearUnitState(UNIT_STAT_MOVING);
+
+    uint32 flags = TRIGGERED_NORMAL_COMBAT_CAST;
+    if (!petUnit->hasUnitState(UNIT_STAT_POSSESSED))
+        flags |= TRIGGERED_PET_CAST;
+
+    if (!IsSpellRequireTarget(spellInfo))
+        unit_target = nullptr;
+    else if (!unit_target && IsSpellAimedAtEnemy(spellInfo))
+    {
+        petUnit->SendPetActionFeedback(FEEDBACK_NOTHING_TO_ATT);
+        return;
+    }
+
+    Spell* spell = new Spell(petUnit, spellInfo, flags);
+    bool goToTarget = false;
+    if (unit_target && petUnit->CanAttackNow(unit_target))
+    {
+        SpellCastResult result = CheckOrderedSpell(spell, unit_target);
+        // an order bound to a target the unit does not attack yet also starts with the attack: the AI then casts the opener,
+        // or gives it up with a target it must not attack, such as one under a crowd control that damage would break
+        goToTarget = result == SPELL_FAILED_OUT_OF_RANGE || result == SPELL_FAILED_LINE_OF_SIGHT
+                || (boundToTarget && petUnit->GetVictim() != unit_target);
+    }
+
+    if (goToTarget)
+    {
+        SetSpellOpener(spell, boundToTarget ? unit_target->GetObjectGuid() : ObjectGuid());
+
+        petUnit->AttackStop();
+
+        if (!petUnit->hasUnitState(UNIT_STAT_POSSESSED))
+        {
+            if (!CheckPathToTarget(petUnit, unit_target))
+            {
+                SendNoPathToOwner(petUnit);
+                return;
+            }
+
+            petUnit->AI()->AttackStart(unit_target);
+            // 10% chance to play special warlock pet attack talk, else growl
+            if (pet && pet->getPetType() == SUMMON_PET && pet != unit_target && roll_chance_i(10))
+                petUnit->SendPetTalk((uint32)PET_TALK_ATTACK);
+
+            petUnit->SendPetAIReaction();
+        }
+        else
+            petUnit->Attack(unit_target, true);
+
+        return;
+    }
+
+    SpellCastTargets targets;
+    targets.setUnitTarget(unit_target);
+    SpellCastResult result = spell->SpellStart(&targets);
+    SetSpellOpener();
+    if (result == SPELL_CAST_OK)
+    {
+        //10% chance to play special pet attack talk, else growl
+        //actually this only seems to happen on special spells, fire shield for imp, torment for voidwalker, but it's stupid to check every spell
+        if (petUnit->GetTypeId() == TYPEID_UNIT)
+            if (static_cast<Creature*>(petUnit)->IsPet() && (static_cast<Pet*>(petUnit)->getPetType() == SUMMON_PET) && (petUnit != unit_target) && (urand(0, 100) < 10))
+                petUnit->SendPetTalk((uint32)PET_TALK_SPECIAL_SPELL);
+    }
 }
 
 void WorldSession::HandlePetAction(WorldPacket& recv_data)
@@ -335,58 +414,7 @@ void WorldSession::HandlePetAction(WorldPacket& recv_data)
                     return;
             }
 
-            petUnit->clearUnitState(UNIT_STAT_MOVING);
-
-            uint32 flags = TRIGGERED_NORMAL_COMBAT_CAST;
-            if (!petUnit->hasUnitState(UNIT_STAT_POSSESSED))
-                flags |= TRIGGERED_PET_CAST;
-
-            const SpellRangeEntry* sRange = sSpellRangeStore.LookupEntry(spellInfo->rangeIndex);
-
-            if (!IsSpellRequireTarget(spellInfo))
-                unit_target = nullptr;
-
-            if (unit_target && !(petUnit->IsWithinDistInMap(unit_target, sRange->maxRange) && petUnit->IsWithinLOSInMap(unit_target, true))
-                    && petUnit->CanAttackNow(unit_target))
-            {
-                charmInfo->SetSpellOpener(spellid, sRange->minRange, sRange->maxRange);
-
-                petUnit->AttackStop();
-
-                if (!petUnit->hasUnitState(UNIT_STAT_POSSESSED))
-                {
-                    if (!CheckPathToTarget(petUnit, unit_target))
-                    {
-                        SendNoPathToOwner(petUnit);
-                        return;
-                    }
-
-                    petUnit->AI()->AttackStart(unit_target);
-                    // 10% chance to play special warlock pet attack talk, else growl
-                    if (pet && pet->getPetType() == SUMMON_PET && pet != unit_target && roll_chance_i(10))
-                        petUnit->SendPetTalk((uint32)PET_TALK_ATTACK);
-
-                    petUnit->SendPetAIReaction();
-                }
-                else
-                    petUnit->Attack(unit_target, true);
-
-                return;
-            }
-
-            Spell* spell = new Spell(petUnit, spellInfo, flags);
-            SpellCastTargets targets;
-            targets.setUnitTarget(unit_target);
-            SpellCastResult result = spell->SpellStart(&targets);
-            charmInfo->SetSpellOpener();
-            if (result == SPELL_CAST_OK)
-            {
-                //10% chance to play special pet attack talk, else growl
-                //actually this only seems to happen on special spells, fire shield for imp, torment for voidwalker, but it's stupid to check every spell
-                if (petUnit->GetTypeId() == TYPEID_UNIT)
-                    if (static_cast<Creature*>(petUnit)->IsPet() && (static_cast<Pet*>(petUnit)->getPetType() == SUMMON_PET) && (petUnit != unit_target) && (urand(0, 100) < 10))
-                        petUnit->SendPetTalk((uint32)PET_TALK_SPECIAL_SPELL);
-            }
+            charmInfo->CastOrderedSpell(spellInfo, unit_target);
             break;
         }
         default:
@@ -628,13 +656,6 @@ void WorldSession::HandlePetRename(WorldPacket& recv_data)
         return;
     }
 
-    pet->SetName(name);
-
-    if (_player->GetGroup())
-        _player->SetGroupUpdateFlag(GROUP_UPDATE_FLAG_PET_NAME);
-
-    pet->RemoveByteFlag(UNIT_FIELD_BYTES_2, UNIT_BYTES_2_OFFSET_PET_FLAGS, UNIT_CAN_BE_RENAMED);
-
     if (isdeclined)
     {
         for (auto& i : declinedname.name)
@@ -650,6 +671,13 @@ void WorldSession::HandlePetRename(WorldPacket& recv_data)
             return;
         }
     }
+
+    pet->SetName(name);
+
+    if (_player->GetGroup())
+        _player->SetGroupUpdateFlag(GROUP_UPDATE_FLAG_PET_NAME);
+
+    pet->RemoveByteFlag(UNIT_FIELD_BYTES_2, UNIT_BYTES_2_OFFSET_PET_FLAGS, UNIT_CAN_BE_RENAMED);
 
     CharacterDatabase.BeginTransaction();
     if (isdeclined)
@@ -730,7 +758,7 @@ void WorldSession::HandlePetUnlearnOpcode(WorldPacket& recvPacket)
 
     if (_player->GetMoney() < cost)
     {
-        _player->SendBuyError(BUY_ERR_NOT_ENOUGHT_MONEY, 0, 0, 0);
+        _player->SendBuyError(BuyResult::NOT_ENOUGHT_MONEY, nullptr, 0);
         return;
     }
 

@@ -289,14 +289,15 @@ void SpawnGroup::Spawn(bool forced, bool ignoreRespawntime)
     }
 
     time_t now = time(nullptr);
+    uint32 respawningCount = 0;
     for (auto itr = eligibleGuids.begin(); itr != eligibleGuids.end();)
     {
         if (m_map.GetPersistentState()->GetObjectRespawnTime(GetObjectTypeId(), (*itr)->DbGuid) > now)
         {
             if (!ignoreRespawntime)
             {
-                if (m_entry.MaxCount == 1) // rare mob case - prevent respawn until all are off CD
-                    return;
+                if (m_objects.find((*itr)->DbGuid) == m_objects.end())
+                    ++respawningCount;
                 itr = eligibleGuids.erase(itr);
                 continue;
             }
@@ -305,6 +306,10 @@ void SpawnGroup::Spawn(bool forced, bool ignoreRespawntime)
         }
         ++itr;
     }
+
+    // a spawn waiting for its respawn time counts in MaxCount, so it is not replaced on another spot before then
+    if (m_objects.size() + respawningCount >= m_entry.MaxCount)
+        return;
 
     for (auto itr = eligibleGuids.begin(); itr != eligibleGuids.end();)
     {
@@ -354,7 +359,7 @@ void SpawnGroup::Spawn(bool forced, bool ignoreRespawntime)
             ++itr;
         }
 
-        eligibleGuids.resize(std::min(eligibleGuids.size(), m_entry.MaxCount - m_objects.size())); // now we have final count for processing
+        eligibleGuids.resize(std::min(eligibleGuids.size(), m_entry.MaxCount - m_objects.size() - respawningCount)); // now we have final count for processing
 
         // pick static and random entry first in dungeons so spawn group logic can decide after
         if (m_map.IsDungeon() && GetObjectTypeId() == TYPEID_UNIT)
@@ -514,7 +519,7 @@ std::string SpawnGroup::to_string() const
 }
 
 
-CreatureGroup::CreatureGroup(SpawnGroupEntry const& entry, Map& map) : SpawnGroup(entry, map, uint32(TYPEID_UNIT))
+CreatureGroup::CreatureGroup(SpawnGroupEntry const& entry, Map& map) : SpawnGroup(entry, map, uint32(TYPEID_UNIT)), m_evading(false)
 {
     if (entry.Formation)
         m_formationData = std::make_shared<FormationData>(this, *(entry.Formation.get()));
@@ -575,13 +580,23 @@ void CreatureGroup::TriggerLinkingEvent(uint32 event, Unit* target)
         case CREATURE_GROUP_EVENT_EVADE:
             if ((m_entry.Flags & CREATURE_GROUP_EVADE_TOGETHER) != 0)
             {
-                for (auto& data : m_objects)
+                if (m_evading)
+                    return;
+
+                m_evading = true;
+
+                // target is the member whose evade raised this event
+                // a member that dies or despawns during an evade leaves m_objects, so iterate over a copy
+                auto objects = m_objects;
+                for (auto& data : objects)
                 {
                     uint32 dbGuid = data.first;
                     if (Creature* creature = m_map.GetCreature(dbGuid))
-                        if (!creature->GetCombatManager().IsEvadingHome())
+                        if (creature != target && HasGroupMember(creature) && !creature->GetCombatManager().IsEvadingHome())
                             creature->AI()->EnterEvadeMode();
                 }
+
+                m_evading = false;
             }
             break;
         case CREATURE_GROUP_EVENT_HOME:

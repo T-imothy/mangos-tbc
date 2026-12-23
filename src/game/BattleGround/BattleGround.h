@@ -179,11 +179,11 @@ enum BattleGroundQueueTypeId
 enum BattleGroundBracketId                                  // bracketId for level ranges
 {
     BG_BRACKET_ID_TEMPLATE       = -1,                      // used to mark bg as template
-    BG_BRACKET_ID_FIRST          = 0,                       // brackets start from specific BG min level and each include 10 levels range
-    BG_BRACKET_ID_LAST           = 6,                       // so for start level 10 will be 10-19, 20-29, ...  all greater max bg level included in last breaket
+    BG_BRACKET_ID_FIRST          = 0,                       // brackets start from the BG min level, each holds BattlemasterList.dbc levelsPerBracket levels
+    BG_BRACKET_ID_LAST           = 15,                      // the last one ends at the BG max level: AV (10 levels) 51-60 and 61-70, EotS (9 levels) 61-69 and 70
 };
 
-#define MAX_BATTLEGROUND_BRACKETS  7
+#define MAX_BATTLEGROUND_BRACKETS  16
 
 enum ScoreType
 {
@@ -549,7 +549,8 @@ class BattleGround
         void OnObjectDBLoad(GameObject* /*obj*/);
 
         // (de-)spawns creatures and gameobjects from an event
-        void SpawnEvent(uint8 /*event1*/, uint8 /*event2*/, bool /*spawn*/);
+        // without despawnCreatures, the creatures of the event that ends stay as they are and no longer respawn
+        void SpawnEvent(uint8 /*event1*/, uint8 /*event2*/, bool /*spawn*/, bool despawnCreatures = true);
         bool IsActiveEvent(uint8 event1, uint8 event2)
         {
             if (m_activeEvents.find(event1) == m_activeEvents.end())
@@ -574,6 +575,7 @@ class BattleGround
         // Handle the respawn or despawn of creatures or gameobjects
         void ChangeBgObjectSpawnState(uint32 dbGuid, uint32 /*respawntime*/);
         void ChangeBgCreatureSpawnState(uint32 dbGuid, uint32 /*respawntime*/);
+        void StopBgCreatureRespawn(uint32 dbGuid);
 
         // Handle door states
         void DoorOpen(uint32 dbGuid);

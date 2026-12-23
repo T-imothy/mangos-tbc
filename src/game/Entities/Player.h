@@ -59,11 +59,7 @@ class DungeonPersistentState;
 class Spell;
 class Item;
 struct FactionTemplateEntry;
-
-#ifdef BUILD_DEPRECATED_PLAYERBOT
-#include "PlayerBot/Base/PlayerbotMgr.h"
-#include "PlayerBot/Base/PlayerbotAI.h"
-#endif
+struct VendorItem;
 
 #ifdef ENABLE_PLAYERBOTS
 class PlayerbotAI;
@@ -830,6 +826,14 @@ struct BGData
     bool m_needSave;                                        ///< true, if saved to DB fields modified after prev. save (marked as "saved" above)
 };
 
+struct ForcedSpeedChange
+{
+    ObjectGuid guid;                                        // unit the order is for: this player, or a unit it controlled when it was sent
+    uint32 counter;
+    UnitMoveType moveType;
+    float rate;
+};
+
 struct TradeStatusInfo
 {
     TradeStatusInfo() : Status(TRADE_STATUS_BUSY), TraderGuid(), Result(EQUIP_ERR_OK),
@@ -848,7 +852,7 @@ class TradeData
     public:                                                 // constructors
         TradeData(Player* player, Player* trader) :
             m_player(player),  m_trader(trader), m_accepted(false), m_acceptProccess(false),
-            m_money(0), m_spell(0) {}
+            m_money(0), m_spell(0), m_clientStateIndex(1), m_serverStateIndex(1), m_windowOpen(false) {}
 
         Player* GetTrader() const { return m_trader; }
         TradeData* GetTraderData() const;
@@ -864,6 +868,13 @@ class TradeData
 
         bool IsAccepted() const { return m_accepted; }
         bool IsInAcceptProcess() const { return m_acceptProccess; }
+
+        uint32 GetClientStateIndex() const { return m_clientStateIndex; }
+        void UpdateClientStateIndex() { ++m_clientStateIndex; }
+        uint32 GetServerStateIndex() const { return m_serverStateIndex; }
+
+        bool IsWindowOpen() const { return m_windowOpen; }
+        void SetWindowOpen() { m_windowOpen = true; }
 
         void SetItem(TradeSlots slot, Item* item);
         void SetSpell(uint32 spell_id, Item* castItem = nullptr);
@@ -890,6 +901,12 @@ class TradeData
         ObjectGuid m_spellCastItem;                         // applied spell casted by item use
 
         ObjectGuid m_items[TRADE_SLOT_COUNT];               // traded itmes from m_player side including non-traded slot
+
+        // Both start at 1, like the client's counters when the trade window opens
+        uint32     m_clientStateIndex;                      // requests from m_player's client to change its offer, refused or not; it ignores an update of its own offer with a lower index
+        uint32     m_serverStateIndex;                      // version of m_player's offer, raised by every change; the trader's client sends it back in CMSG_ACCEPT_TRADE
+
+        bool       m_windowOpen;                            // the trade window was opened on both clients
 };
 
 class Player : public Unit
@@ -907,6 +924,7 @@ class Player : public Unit
 
         void AddToWorld() override;
         void RemoveFromWorld() override;
+        void RemoveAllTraps();
 
         bool TeleportTo(uint32 mapid, float x, float y, float z, float orientation, uint32 options = 0, AreaTrigger const* at = nullptr, GenericTransport* transport = nullptr);
 
@@ -916,6 +934,8 @@ class Player : public Unit
         }
 
         bool TeleportToBGEntryPoint();
+        // carries out the teleport delayed by an earlier call, with the area trigger given to that call
+        bool TeleportToDelayedDest();
 
         void SetSummonPoint(uint32 mapid, float x, float y, float z, ObjectGuid summoner)
         {
@@ -1191,8 +1211,8 @@ class Player : public Unit
 
         uint32 GetMaxKeyringSize() const { return KEYRING_SLOT_END - KEYRING_SLOT_START; }
         void SendEquipError(InventoryResult msg, Item* pItem = nullptr, Item* pItem2 = nullptr, uint8 slot = 0, uint32 itemid = 0) const;
-        void SendBuyError(BuyResult msg, Creature* pCreature, uint32 item, uint32 param) const;
-        void SendSellError(SellResult msg, Creature* pCreature, ObjectGuid itemGuid, uint32 param) const;
+        void SendBuyError(BuyResult msg, Creature* pCreature, uint32 vendorSlot) const;
+        void SendSellError(SellResult msg, Creature* pCreature, ObjectGuid itemGuid) const;
         void SendOpenContainer(ObjectGuid itemGuid);
         void AddWeaponProficiency(uint32 newflag) { m_WeaponProficiency |= newflag; }
         void AddArmorProficiency(uint32 newflag) { m_ArmorProficiency |= newflag; }
@@ -1204,10 +1224,12 @@ class Player : public Unit
             return mainItem && mainItem->GetProto()->InventoryType == INVTYPE_2HWEAPON;
         }
         void SendNewItem(Item* item, uint32 count, bool received, bool created, bool broadcast = false, bool showInChat = true);
+        bool CanSeeVendorItem(Creature const* vendor, VendorItem const* vendorItem, ItemPrototype const* proto) const;
         bool BuyItemFromVendor(ObjectGuid vendorGuid, uint32 item, uint8 count, uint8 bag, uint8 slot);
 
         float GetReputationPriceDiscount(Creature const* creature) const;
         float GetReputationPriceDiscount(FactionTemplateEntry const* factionTemplate) const;
+        float GetRepairPriceMultiplier(Creature const* vendor) const;
 
         Player* GetTrader() const { return m_trade ? m_trade->GetTrader() : nullptr; }
         TradeData* GetTradeData() const { return m_trade; }
@@ -1373,17 +1395,6 @@ class Player : public Unit
         void AddTimedQuest(uint32 quest_id) { m_timedquests.insert(quest_id); }
         void RemoveTimedQuest(uint32 quest_id) { m_timedquests.erase(quest_id); }
 
-#ifdef BUILD_DEPRECATED_PLAYERBOT
-        void chompAndTrim(std::string& str);
-        bool getNextQuestId(const std::string& pString, unsigned int& pStartPos, unsigned int& pId);
-        void skill(std::list<uint32>& m_spellsToLearn);
-        bool requiredQuests(const char* pQuestIdString);
-        PlayerMails::reverse_iterator GetMailRBegin() { return m_mail.rbegin();}
-        PlayerMails::reverse_iterator GetMailREnd() { return m_mail.rend();}
-        void UpdateMail();
-        uint32 GetSpec();
-#endif
-
         /*********************************************************/
         /***                   LOAD SYSTEM                     ***/
         /*********************************************************/
@@ -1510,7 +1521,7 @@ class Player : public Unit
         void SendSupercededSpell(uint32 oldSpell, uint32 newSpell) const;
         void SendRemovedSpell(uint32 spellId) const;
         bool addSpell(uint32 spell_id, bool active, bool learning, bool dependent, bool disabled);
-        void learnSpell(uint32 spell_id, bool dependent, bool talent = false);
+        void learnSpell(uint32 spell_id, bool dependent);
         void removeSpell(uint32 spell_id, bool disabled = false, bool learn_low_rank = true, bool sendUpdate = true);
         void resetSpells();
         void learnDefaultSpells();
@@ -1632,6 +1643,8 @@ class Player : public Unit
 
         void SetDifficulty(Difficulty dungeon_difficulty) { m_dungeonDifficulty = dungeon_difficulty; }
         Difficulty GetDifficulty() const { return m_dungeonDifficulty; }
+        // the dungeon difficulty that applies to the player: the group's one when in a group, whatever the player's own setting
+        Difficulty GetEffectiveDifficulty() const;
 
         bool CanEnterNewInstance(uint32 instanceId);
         void AddNewInstanceId(uint32 instanceId);
@@ -1783,6 +1796,8 @@ class Player : public Unit
         void SetLaunched(bool apply) { m_launched = apply; }
 
         WorldLocation& GetTeleportDest() { return m_teleport_dest; }
+        // area trigger given to the far teleport in progress, while it leads to the teleport destination
+        AreaTrigger const* GetTeleportTrigger() const;
         bool IsBeingTeleported() const { return m_semaphoreTeleport_Near || m_semaphoreTeleport_Far; }
         bool IsBeingTeleportedNear() const { return m_semaphoreTeleport_Near; }
         bool IsBeingTeleportedFar() const { return m_semaphoreTeleport_Far; }
@@ -1904,11 +1919,12 @@ class Player : public Unit
         void SendUpdateWorldState(uint32 Field, uint32 Value) const;
         void SendDirectMessage(WorldPacket const& data) const;
 
-        void SendAuraDurationsForTarget(Unit* target);
         void SendAuraDurationsOnLogin(); // sends own durations
         void SendExtraAuraDurationsOnLogin(bool visible); // sends init and non visible slot auras
 
+        // the durations of the caster's visible auras on target in one SMSG_INIT_EXTRA_AURA_INFO, none without such an aura
         static std::vector<WorldPacket> BuildAurasForTarget(Player const& caster, Unit const& target);
+        static WorldPacket BuildInitExtraAuraInfo(Unit const& target, std::vector<SpellAuraHolder*> const& holders);
 
         PlayerMenu* GetPlayerMenu() const { return m_playerMenu.get(); }
 
@@ -1994,6 +2010,10 @@ class Player : public Unit
             }
         }
 
+        // frees the queue slot of the accepted invitation to a battleground that the player leaves without being in it,
+        // and clears that slot on the client
+        void RemoveBattleGroundQueueIdForInstance(uint32 instanceId);
+
         void SetInviteForBattleGroundQueueType(BattleGroundQueueTypeId bgQueueTypeId, uint32 instanceId)
         {
             for (auto& i : m_bgBattleGroundQueueID)
@@ -2077,7 +2097,7 @@ class Player : public Unit
         bool isMovingOrTurning() const { return m_movementInfo.HasMovementFlag(movementOrTurningFlagsMask); }
 
         bool CanSwim() const override { return true; }
-        bool CanFly() const override { return m_movementInfo.HasMovementFlag(MOVEFLAG_FLYING); }
+        bool CanFly() const override { return m_movementInfo.HasMovementFlag(MOVEFLAG_CAN_FLY); }
         bool CanWalk() const override { return true; }
         bool IsFreeFlying() const { return HasAuraType(SPELL_AURA_MOD_FLIGHT_SPEED_MOUNTED) || HasAuraType(SPELL_AURA_FLY); }
         bool IsSwimming() const { return m_movementInfo.HasMovementFlag(MOVEFLAG_SWIMMING); }
@@ -2110,22 +2130,43 @@ class Player : public Unit
 
         Object* GetObjectByTypeMask(ObjectGuid guid, TypeMask typemask);
 
-        // currently visible objects at player client
-        bool HasAtClient(WorldObject const* u) { return u == this || m_clientGUIDs.find(u->GetObjectGuid()) != m_clientGUIDs.end(); }
-        void AddAtClient(WorldObject* target);
-        void RemoveAtClient(WorldObject* target, bool skipRemovalOfAt = false);
-        void DestroyAtClient(WorldObject* target, bool skipRemovalOfAt = false);
-        GuidSet& GetClientGuids() { return m_clientGUIDs; }
+        // What the client has of each world object, the player itself apart. A visibility decision changes it at once, so
+        // that every later check agrees; the creation or the out of range block is written into the next update packet of
+        // the client (WriteViewChanges). All changes go through SetClientState.
+        bool HasAtClient(WorldObject const* u) const { return u == this || HasAtClient(u->GetObjectGuid()); } // seen
+        bool HasAtClient(ObjectGuid const& guid) const;
+        bool IsCreatedAtClient(WorldObject const* u) const;         // seen and its creation written
+        bool IsCreationPending(WorldObject const* u) const;
+        void ScheduleCreate(WorldObject* target);
+        void ScheduleOutOfRange(WorldObject* target);
+        void ScheduleOutOfRange(ObjectGuid const& guid);            // an object at the client no longer in the map
+        void CreateAtClient(WorldObject* target, UpdateData& data); // the creation is written into data now
+        void RemoveAtClient(WorldObject* target, UpdateData& data); // the out of range block is written into data now
+        void DestroyAtClient(WorldObject* target);                  // SMSG_DESTROY_OBJECT now
+        void ForgetClientObjects();                                 // the client starts again from nothing
+        // the out of range block, then the creations, a transport before its passengers
+        void WriteViewChanges(UpdateData& data);
+
+        // items of the player: their creation and out of range block go into the next update packet of the client
+        void ScheduleItemCreate(Item* item) { m_pendingItemCreations.push_back(item); }
+        void ScheduleItemOutOfRange(ObjectGuid const& itemGuid) { m_clientUpdate.AddOutOfRangeGUID(itemGuid); }
+        bool IsItemCreationPending(Item const* item) const;
+
+        // update packet of the client, sent at the client update tick of the map (Map::SendObjectUpdates)
+        UpdateData& GetClientUpdate() { return m_clientUpdate; }
+        void SendClientUpdate();
 
         bool IsVisibleInGridForPlayer(Player* pl) const override;
         bool IsVisibleGloballyFor(Player* u) const;
 
-        void UpdateVisibilityOf(WorldObject const* viewPoint, WorldObject* target, UpdateData& updateData);
-
-        template<class T>
-        void UpdateVisibilityOf(WorldObject const* viewPoint, T* target, UpdateData& data, WorldObjectSet& visibleNow);
+        // decides whether target enters or leaves the view of the client, as seen from viewPoint
+        void UpdateVisibilityOf(WorldObject const* viewPoint, WorldObject* target);
+        // visibility updates of the camera: an object seen at the client and not met by the last one is out of view
+        void StartCameraVisit() { ++m_cameraVisit; }
+        void GetObjectsNotMetByCameraVisit(GuidVector& guids) const;
 
         void BeforeVisibilityDestroy(Creature* creature);
+        void AfterVisibilityDestroy(WorldObject* target);
 
         void ResetMap() override;
 
@@ -2136,7 +2177,7 @@ class Player : public Unit
 
         void SetPhaseMask(uint32 newPhaseMask) override; // overwrite Unit::SetPhaseMask
 
-        uint8 m_forced_speed_changes[MAX_MOVE_TYPE];
+        std::vector<ForcedSpeedChange> m_forcedSpeedChanges[MAX_MOVE_TYPE];
 
         bool HasAtLoginFlag(AtLoginFlags f) const { return (m_atLoginFlags & f) != 0; }
         void SetAtLoginFlag(AtLoginFlags f) { m_atLoginFlags |= f; }
@@ -2193,6 +2234,7 @@ class Player : public Unit
         uint8 GetSubGroup() const { return m_group.getSubGroup(); }
         uint32 GetGroupUpdateFlag() const { return m_groupUpdateMask; }
         void SetGroupUpdateFlag(uint32 flag) { m_groupUpdateMask |= flag; }
+        Unit* GetGroupUpdatePet() const;
         Player* GetNextRaidMemberWithLowestLifePercentage(float radius, AuraType noAuraType);
         PartyResult CanUninviteFromGroup() const;
         void UpdateGroupLeaderFlag(const bool remove = false);
@@ -2203,6 +2245,8 @@ class Player : public Unit
         GroupReference& GetOriginalGroupRef() { return m_originalGroup; }
         uint8 GetOriginalSubGroup() const { return m_originalGroup.getSubGroup(); }
         void SetOriginalGroup(Group* group, int8 subgroup = -1);
+        bool IsGroupListPending() const { return m_groupListPending; }
+        void SetGroupListPending(bool pending) { m_groupListPending = pending; }
 
         GridReference<Player>& GetGridRef() { return m_gridRef; }
         MapReference& GetMapRef() { return m_mapRef; }
@@ -2214,17 +2258,6 @@ class Player : public Unit
         void SetTitle(CharTitlesEntry const* title, bool lost = false, bool send = true);
 
         void SendMessageToPlayer(std::string const& message) const; // debugging purposes
-
-#ifdef BUILD_DEPRECATED_PLAYERBOT
-        // A Player can either have a playerbotMgr (to manage its bots), or have playerbotAI (if it is a bot), or
-        // neither. Code that enables bots must create the playerbotMgr and set it using SetPlayerbotMgr.
-        void SetPlayerbotAI(PlayerbotAI* ai) { assert(!m_playerbotAI && !m_playerbotMgr); m_playerbotAI = ai; }
-        PlayerbotAI* GetPlayerbotAI() { return m_playerbotAI; }
-        void SetPlayerbotMgr(PlayerbotMgr* mgr) { assert(!m_playerbotAI && !m_playerbotMgr); m_playerbotMgr = mgr; }
-        PlayerbotMgr* GetPlayerbotMgr() { return m_playerbotMgr; }
-        void SetBotDeathTimer() { m_deathTimer = 0; }
-        bool IsInDuel() const { return duel && duel->startTime != 0; }
-#endif
 
 #ifdef ENABLE_PLAYERBOTS
         // A Player can either have a playerbotMgr (to manage its bots), or have playerbotAI (if it is a bot), or
@@ -2511,6 +2544,7 @@ class Player : public Unit
         GroupReference m_originalGroup;
         Group* m_groupInvite;
         uint32 m_groupUpdateMask;
+        bool m_groupListPending;                            // group rejoined between two maps, its list is sent on arrival
 
         // Player summoning
         time_t m_summon_expire;
@@ -2564,11 +2598,6 @@ class Player : public Unit
         MapReference m_mapRef;
         std::unique_ptr<PlayerMenu> m_playerMenu;
 
-#ifdef BUILD_DEPRECATED_PLAYERBOT
-        PlayerbotAI* m_playerbotAI;
-        PlayerbotMgr* m_playerbotMgr;
-#endif
-
 #ifdef ENABLE_PLAYERBOTS
         std::unique_ptr<PlayerbotAI> m_playerbotAI;
         std::unique_ptr<PlayerbotMgr> m_playerbotMgr;
@@ -2595,6 +2624,8 @@ class Player : public Unit
         WorldLocation m_teleport_dest;
         uint32 m_teleport_options;
         ObjectGuid m_teleportTransport;
+        Position m_teleportWorldDest;                       // world position of a delayed teleport onto a transport
+        uint32 m_teleportTriggerId;                         // area trigger given to the far teleport in progress, 0 if none
         bool m_semaphoreTeleport_Near;
         bool m_semaphoreTeleport_Far;
 
@@ -2626,7 +2657,32 @@ class Player : public Unit
         Spell* m_modsSpell;
         std::set<SpellModifierPair>* m_consumedMods;
 
-        GuidSet m_clientGUIDs;
+        enum class ClientObjectState : uint8
+        {
+            NONE,                                           // unknown to the client, never stored
+            CREATION_PENDING,                               // seen, its creation not written yet
+            CREATED,                                        // at the client
+            OUT_OF_RANGE_PENDING,                           // no longer seen, at the client until the out of range block
+        };
+        struct ClientObject
+        {
+            ClientObjectState state;
+            uint32 cameraVisit;                             // last camera visit that met the object
+            WorldObject* pendingObject;                     // set while the creation is pending
+        };
+        void SetClientState(ObjectGuid const& guid, WorldObject* target, ClientObject* clientObject, ClientObjectState state);
+        ClientObject* FindClientObject(ObjectGuid const& guid);
+        void SeeAtClient(WorldObject* target, ClientObject* clientObject);
+        void LoseAtClient(ObjectGuid const& guid, WorldObject* target, ClientObject* clientObject);
+        void TakeControlAtCreation(Unit* unit, UpdateData& data);
+        static WorldPacket BuildClientControlUpdate(Unit const* target, bool enabled);
+
+        std::unordered_map<ObjectGuid, ClientObject> m_clientObjects;
+        GuidVector m_pendingCreations;                      // may hold stale guids, checked against m_clientObjects
+        GuidVector m_pendingOutOfRange;                     // same
+        std::vector<Item*> m_pendingItemCreations;
+        uint32 m_cameraVisit;
+        UpdateData m_clientUpdate;
 
         // Recruit-A-Friend
         uint8 m_grantableLevels;

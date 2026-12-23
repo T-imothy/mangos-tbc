@@ -87,6 +87,7 @@ GameObject::GameObject() : WorldObject(),
     m_useTimes = 0;
     m_spellId = 0;
     m_cooldownTime = 0;
+    m_inUseEndTime = TimePoint::max();
 
     m_captureTimer = 0;
 
@@ -125,8 +126,7 @@ void GameObject::AddToWorld()
             GetMap()->AddDbGuidObject(this);
     }
 
-    if (m_model)
-        GetMap()->InsertGameObjectModel(*m_model);
+    AddModelToMap();
 
     WorldObject::AddToWorld();
 
@@ -153,17 +153,9 @@ void GameObject::RemoveFromWorld()
         if (OutdoorPvP* outdoorPvP = sOutdoorPvPMgr.GetScript(GetZoneId()))
             outdoorPvP->HandleGameObjectRemove(this);
 
-        // Remove GO from owner
-        if (ObjectGuid owner_guid = GetOwnerGuid())
-        {
-            if (Unit* owner = ObjectAccessor::GetUnit(*this, owner_guid))
-                owner->RemoveGameObject(this, false);
-            else
-            {
-                sLog.outError("Delete %s with SpellId %u LinkedGO %u that lost references to owner %s GO list. Crash possible later.",
-                              GetGuidStr().c_str(), m_spellId, GetGOInfo()->GetLinkedGameObjectEntry(), owner_guid.GetString().c_str());
-            }
-        }
+        // Remove GO from owner, an owner that left the map has already dropped its objects
+        if (Unit* owner = GetOwner())
+            owner->RemoveGameObject(this, false);
 
         if (m_model && GetMap()->ContainsGameObjectModel(*m_model))
             GetMap()->RemoveGameObjectModel(*m_model);
@@ -199,7 +191,10 @@ bool GameObject::Create(uint32 dbGuid, uint32 guidlow, uint32 name_id, Map* map,
         return false;
     }
 
-    Object::_Create(dbGuid, guidlow, goinfo->id, HIGHGUID_GAMEOBJECT);
+    if (!guidlow)                                           // no free map guid counter, already logged
+        return false;
+
+    Object::_Create(dbGuid, guidlow, goinfo->id, goinfo->GetHighGuid());
 
     m_goInfo = goinfo;
 
@@ -282,6 +277,11 @@ bool GameObject::Create(uint32 dbGuid, uint32 guidlow, uint32 name_id, Map* map,
         default:
             break;
     }
+
+    // the state of a spawn overrides the default of its template, before scripts see the object
+    if (GameObjectData const* data = sObjectMgr.GetGOData(dbGuid))
+        if (data->goState != -1)
+            SetGoState(GOState(data->goState));
 
     if (goinfo->StringId)
         SetStringId(goinfo->StringId, true);
@@ -534,14 +534,14 @@ void GameObject::Update(const uint32 diff)
                 case GAMEOBJECT_TYPE_BUTTON:
                     if (GetGOInfo()->GetAutoCloseTime() && (m_cooldownTime < time(nullptr)))
                         ResetDoorOrButton();
+                    else if (m_inUseEndTime <= GetMap()->GetCurrentClockTime() && HasFlag(GAMEOBJECT_FLAGS, GO_FLAG_IN_USE))
+                        RemoveFlag(GAMEOBJECT_FLAGS, GO_FLAG_IN_USE);
                     break;
                 case GAMEOBJECT_TYPE_CHEST:
                     if (m_loot)
                     {
                         if (m_despawnTimer <= GetMap()->GetCurrentClockTime())
                             m_lootState = GO_JUST_DEACTIVATED;
-
-                        m_loot->Update();
                     }
                     break;
                 case GAMEOBJECT_TYPE_TRAP:
@@ -615,7 +615,6 @@ void GameObject::Update(const uint32 diff)
                     }
 
                     SetGoState(GO_STATE_READY);
-                    // research - 185861 needs to be able to despawn as well TODO: fixup
 
                     // any return here in case battleground traps
                     break;
@@ -664,7 +663,9 @@ void GameObject::Update(const uint32 diff)
             // burning flags in some battlegrounds, if you find better condition, just add it
             if (GetGOInfo()->IsDespawnAtAction() || GetGoAnimProgress() > 0)
             {
-                SendObjectDeSpawnAnim(GetObjectGuid());
+                // a door that stays in the world closes without the despawn animation
+                if (GetGoType() != GAMEOBJECT_TYPE_DOOR || m_respawnDelay)
+                    SendObjectDeSpawnAnim(GetObjectGuid());
                 // reset flags
                 if (GetMap()->Instanceable() && GetGoType() != GAMEOBJECT_TYPE_CHEST)
                 {
@@ -710,8 +711,8 @@ void GameObject::Update(const uint32 diff)
 
             m_respawnTime = m_spawnedByDefault ? time(nullptr) + m_respawnDelay : 0;
 
-            // if option not set then object will be saved at grid unload
-            if (sWorld.getConfig(CONFIG_BOOL_SAVE_RESPAWN_TIME_IMMEDIATELY))
+            // if option not set then object will be saved at grid unload - except the new spawning system, which keeps no time below
+            if (sWorld.getConfig(CONFIG_BOOL_SAVE_RESPAWN_TIME_IMMEDIATELY) || IsUsingNewSpawningSystem())
                 SaveRespawnTime();
 
             if (IsUsingNewSpawningSystem()) // does not support pooling
@@ -734,15 +735,7 @@ void GameObject::Update(const uint32 diff)
             if (IsInWorld())
             {
                 if (!IsUsingNewSpawningSystem()) // schedule out of range
-                {
-                    auto& clientGuids = GetClientGuidsIAmAt();
-                    for (auto& clientGuid : clientGuids)
-                        if (Player* client = GetMap()->GetPlayer(clientGuid))
-                            client->RemoveAtClient(this, true);
-                    GetMap()->AddUpdateRemoveObject(GetClientGuidsIAmAt(), GetObjectGuid());
-                    clientGuids.clear();
-                    GetClientGuidsIAmAt().clear();
-                }
+                    ScheduleOutOfRangeOnClientsIAmAt();
             }
 
             m_forcedDespawn = false;
@@ -881,8 +874,8 @@ void GameObject::SaveToDB(uint32 mapid, uint8 spawnMask) const
        << GetFloatValue(GAMEOBJECT_ROTATION + 1) << ", "
        << GetFloatValue(GAMEOBJECT_ROTATION + 2) << ", "
        << GetFloatValue(GAMEOBJECT_ROTATION + 3) << ", "
-       << m_respawnDelay << ", "
-       << m_respawnDelay << ")";
+       << data.spawntimesecsmin << ", "
+       << data.spawntimesecsmax << ")";
 
     WorldDatabase.BeginTransaction();
     WorldDatabase.PExecuteLog("DELETE FROM gameobject WHERE guid = '%u'", GetGUIDLow());
@@ -904,7 +897,7 @@ bool GameObject::LoadFromDB(uint32 dbGuid, Map* map, uint32 newGuid, uint32 forc
     if (map->GetGameObject(dbGuid))
         return false;
 
-    uint32 entry = forcedEntry ? forcedEntry : data->id;
+    uint32 entry = forcedEntry;
     // uint32 map_id = data->mapid;                         // already used before call
     float x = data->posX;
     float y = data->posY;
@@ -923,9 +916,13 @@ bool GameObject::LoadFromDB(uint32 dbGuid, Map* map, uint32 newGuid, uint32 forc
     if (groupEntry)
     {
         group = static_cast<GameObjectGroup*>(map->GetSpawnManager().GetSpawnGroup(groupEntry->Id));
-        if (!entry)
+        // a member loaded with its grid takes the entry its group chose for it, as when the group spawns it
+        if (!entry && group)
             entry = group->GetGuidEntry(dbGuid);
     }
+
+    if (!entry)
+        entry = data->id;
 
     if (uint32 randomEntry = sObjectMgr.GetRandomGameObjectEntry(dbGuid))
         entry = randomEntry;
@@ -941,13 +938,10 @@ bool GameObject::LoadFromDB(uint32 dbGuid, Map* map, uint32 newGuid, uint32 forc
     }
 
     if (dynguid || newGuid == 0)
-        newGuid = map->GenerateLocalLowGuid(HIGHGUID_GAMEOBJECT);
+        newGuid = map->GenerateLocalLowGuid(HIGHGUID_GAMEOBJECT, entry);
 
     if (!Create(dbGuid, newGuid, entry, map, x, y, z, ang, rotation0, rotation1, rotation2, rotation3, animprogress, GO_STATE_READY))
         return false;
-
-    if (data->goState != -1)
-        SetGoState(GOState(data->goState));
 
     if (group)
         SetGameObjectGroup(group);
@@ -1020,7 +1014,19 @@ void GameObject::SetOwnerGuid(ObjectGuid guid)
 
 Unit* GameObject::GetOwner() const
 {
-    return ObjectAccessor::GetUnit(*this, GetOwnerGuid());
+    if (!IsInWorld())
+        return nullptr;
+
+    return GetMap()->GetUnit(GetOwnerGuid());
+}
+
+// confirmed for hunter traps, Lightwell and campfires: a spell cast by a player's GO has the player as aura caster
+WorldObject* GameObject::GetAuraCaster()
+{
+    if (Player* player = GetMap()->GetPlayer(GetOwnerGuid()))
+        return player;
+
+    return this;
 }
 
 WorldObject* GameObject::GetSpawner() const
@@ -1087,7 +1093,7 @@ bool GameObject::IsMoTransport() const
 
 void GameObject::SaveRespawnTime()
 {
-    if (m_respawnTime > time(nullptr) && m_spawnedByDefault)
+    if (m_respawnTime > time(nullptr) && m_respawnTime != std::numeric_limits<time_t>::max() && m_spawnedByDefault) // max: new spawning system, saved at despawn
         GetMap()->GetPersistentState()->SaveGORespawnTime(GetDbGuid(), m_respawnTime);
 }
 
@@ -1265,7 +1271,7 @@ GameObject* GameObject::SummonLinkedTrapIfAny() const
         return nullptr;
 
     GameObject* linkedGO = new GameObject;
-    uint32 lowGuid = GetMap()->GenerateLocalLowGuid(HIGHGUID_GAMEOBJECT);
+    uint32 lowGuid = GetMap()->GenerateLocalLowGuid(HIGHGUID_GAMEOBJECT, linkedEntry);
     if (!linkedGO->Create(lowGuid, lowGuid, linkedEntry, GetMap(),
                           GetPositionX(), GetPositionY(), GetPositionZ(), GetOrientation(), 0.0f, 0.0f, 0.0f, 0.0f, GO_ANIMPROGRESS_DEFAULT, GO_STATE_READY))
     {
@@ -1284,6 +1290,10 @@ GameObject* GameObject::SummonLinkedTrapIfAny() const
 
     GetMap()->Add(linkedGO);
     linkedGO->AIM_Initialize();
+
+    // the trap is not in the owner's m_gameObj, the owner keeps its guid apart
+    if (Unit* owner = GetOwner())
+        owner->AddLinkedTrap(linkedGO);
 
     return linkedGO;
 }
@@ -1396,6 +1406,7 @@ void GameObject::UseDoorOrButton(uint32 time_to_restore, bool alternative /* = f
 
     SwitchDoorOrButton(true, alternative);
     SetLootState(GO_ACTIVATED);
+    m_inUseEndTime = TimePoint::max();
 
     m_cooldownTime = time(nullptr) + time_to_restore;
 }
@@ -1417,14 +1428,6 @@ bool GameObject::CanUseNow(Player const* player) const
 {
     switch (GetGoType())
     {
-        case GAMEOBJECT_TYPE_CHAIR:
-        {
-            float x, y;
-            std::tie(x, y) = GetClosestChairSlotPosition(player);
-            if (player->GetDistance(x, y, GetPositionZ(), DIST_CALC_NONE, GetTransport()) > 3.f * 3.f)
-                return false;
-            break;
-        }
         case GAMEOBJECT_TYPE_SUMMONING_RITUAL:
         {
             SpellEntry const* spellInfo = sSpellTemplate.LookupEntry<SpellEntry>(m_goInfo->summoningRitual.spellId);
@@ -1503,6 +1506,16 @@ void GameObject::Use(Unit* user, SpellEntry const* spellInfo)
         m_cooldownTime = sWorld.GetGameTime() + cooldown;
     }
 
+    // a door a player activated switches back when a player (not a spell) uses it again once it no longer moves,
+    // as when a script resets it: the use scripts are for its activation; doors that start open or that scripts
+    // activate are left to their scripts
+    if (GetGoType() == GAMEOBJECT_TYPE_DOOR && user->IsPlayer() && !spellInfo && m_lootState == GO_ACTIVATED &&
+            m_inUseEndTime <= GetMap()->GetCurrentClockTime() && !HasFlag(GAMEOBJECT_FLAGS, GO_FLAG_IN_USE | GO_FLAG_NO_INTERACT))
+    {
+        ResetDoorOrButton(user);
+        return;
+    }
+
     bool scriptReturnValue = user->GetTypeId() == TYPEID_PLAYER && sScriptDevAIMgr.OnGameObjectUse((Player*)user, this);
     if (!scriptReturnValue)
         GetMap()->ScriptsStart(SCRIPT_TYPE_GAMEOBJECT_TEMPLATE, GetEntry(), spellCaster, this);
@@ -1517,7 +1530,11 @@ void GameObject::Use(Unit* user, SpellEntry const* spellInfo)
         case GAMEOBJECT_TYPE_DOOR:                          // 0
         {
             // doors never really despawn, only reset to default state/flags
+            // a door a player (not a spell) activates is usable again a second later, unless it closes by itself
+            bool const activates = m_lootState == GO_READY;
             UseDoorOrButton();
+            if (activates && user->IsPlayer() && !spellInfo && !GetGOInfo()->GetAutoCloseTime())
+                m_inUseEndTime = GetMap()->GetCurrentClockTime() + std::chrono::seconds(1);
 
             // activate script
             if (!scriptReturnValue)
@@ -1607,8 +1624,14 @@ void GameObject::Use(Unit* user, SpellEntry const* spellInfo)
                 caster = nullptr;
 
             if (goInfo->trap.spellId)
-                if (CastSpell(caster, user, goInfo->trap.spellId, TRIGGERED_OLD_TRIGGERED, nullptr, nullptr, GetObjectGuid()) != SPELL_CAST_OK)
+            {
+                SpellEntry const* spellInfo = sSpellTemplate.LookupEntry<SpellEntry>(goInfo->trap.spellId);
+                if (spellInfo && spellInfo->SpellFamilyName == SPELLFAMILY_HUNTER) // hunter traps confirmed
+                    caster = nullptr;
+
+                if (CastSpell(caster, user, spellInfo, TRIGGERED_OLD_TRIGGERED, nullptr, nullptr, GetObjectGuid()) != SPELL_CAST_OK)
                     return;
+            }
             // use template cooldown if provided
             m_cooldownTime = time(nullptr) + (goInfo->trap.cooldown ? goInfo->trap.cooldown : uint32(4));
 
@@ -1805,7 +1828,8 @@ void GameObject::Use(Unit* user, SpellEntry const* spellInfo)
                         // TODO: find reasonable value for fishing hole search
                         fishingHole = LookupFishingHoleAround(20.0f + CONTACT_DISTANCE);
 
-                    player->UpdateFishingSkill();
+                    if (success || sWorld.getConfig(CONFIG_BOOL_SKILL_FAIL_GAIN_FISHING))
+                        player->UpdateFishingSkill();
 
                     // fish catch or fail and junk allowed (after 3.1.0)
                     if (success || sWorld.getConfig(CONFIG_BOOL_SKILL_FAIL_LOOT_FISHING))
@@ -1918,11 +1942,14 @@ void GameObject::Use(Unit* user, SpellEntry const* spellInfo)
 
             if (info->spellcaster.partyOnly)
             {
-                Unit* caster = GetOwner();
-                if (!caster || caster->GetTypeId() != TYPEID_PLAYER)
+                // the owner may have left the map, through its own portal for instance: only its guid is needed
+                ObjectGuid const& ownerGuid = GetOwnerGuid();
+                if (!ownerGuid.IsPlayer() || user->GetTypeId() != TYPEID_PLAYER)
                     return;
 
-                if (user->GetTypeId() != TYPEID_PLAYER || !user->IsInGroup(caster))
+                Player* player = static_cast<Player*>(user);
+                Group* group = player->GetGroup();
+                if (player->GetObjectGuid() != ownerGuid && (!group || !group->IsMember(ownerGuid)))
                     return;
             }
 
@@ -1931,14 +1958,15 @@ void GameObject::Use(Unit* user, SpellEntry const* spellInfo)
             if (spellId == 46841) // sends only spell GO
                 triggeredFlags |= TRIGGERED_OLD_TRIGGERED;
 
-            onSuccess = [&]()
+            // called after the switch, once the spell has started: capture by value only
+            onSuccess = [this, charges = info->spellcaster.charges]()
             {
                 AddUse();
 
                 // Previously we locked all spellcasters on use with no real indication why
                 // or timeout of the locking. Now only doing it on it being consumed to prevent further use.
                 // spellcaster GOs like city portals should never be locked
-                if (info->spellcaster.charges > 0 && !GetUseCount())
+                if (charges > 0 && !GetUseCount())
                     SetUInt32Value(GAMEOBJECT_FLAGS, GO_FLAG_LOCKED);
             };
             break;
@@ -2118,12 +2146,13 @@ void GameObject::UpdateCollisionState() const
 
 void GameObject::UpdateModel()
 {
-    if (m_model && IsInWorld() && GetMap()->ContainsGameObjectModel(*m_model))
+    if (m_model && GetMap()->ContainsGameObjectModel(*m_model))
         GetMap()->RemoveGameObjectModel(*m_model);
     delete m_model;
 
     m_model = GameObjectModel::construct(this);
-    if (m_model)
+    // out of the world, the model is added to the map when the object enters it
+    if (m_model && IsInWorld())
         GetMap()->InsertGameObjectModel(*m_model);
 }
 
@@ -2534,8 +2563,14 @@ void GameObject::TriggerSummoningRitual()
     else
         ClearAllUsesData();
 
+    // the spell that created the ritual triggers the spell completing it and can leave its costs to it
+    SpellEntry const* ritualSpellInfo = sSpellTemplate.LookupEntry<SpellEntry>(GetSpellId());
+    uint32 triggeredFlags = TRIGGERED_OLD_TRIGGERED | TRIGGERED_INSTANT_CAST;
+    if (ritualSpellInfo && ritualSpellInfo->HasAttribute(SPELL_ATTR_EX6_DO_NOT_CONSUME_RESOURCES))
+        triggeredFlags |= TRIGGERED_FORCE_COSTS;
+
     if (caster)
-        caster->CastSpell(sObjectMgr.GetPlayer(m_actionTarget), info->summoningRitual.spellId, TRIGGERED_OLD_TRIGGERED | TRIGGERED_INSTANT_CAST, nullptr, nullptr, GetObjectGuid());
+        caster->CastSpell(sObjectMgr.GetPlayer(m_actionTarget), info->summoningRitual.spellId, triggeredFlags, nullptr, nullptr, GetObjectGuid(), ritualSpellInfo);
 }
 
 void GameObject::TriggerDelayedAction()
@@ -2668,13 +2703,27 @@ SpellEntry const* GameObject::GetSpellForLock(Player const* player) const
     return nullptr;
 }
 
+// A door or a button that closes by itself keeps its lock when a spell opens it outside instances, as its closing gives
+// it back its template flags; in an instance its closing keeps the current lock flag, so an opened lock stays open
+bool GameObject::KeepsLockWhenOpened() const
+{
+    switch (GetGoType())
+    {
+        case GAMEOBJECT_TYPE_DOOR:
+        case GAMEOBJECT_TYPE_BUTTON:
+            return GetGOInfo()->GetAutoCloseTime() != 0 && !GetMap()->Instanceable();
+        default:
+            return false;
+    }
+}
+
 std::pair<float, float> GameObject::GetClosestChairSlotPosition(Unit const* user) const
 {
     float outX, outY;
     // check if the db is sane
     if (GetGOInfo()->chair.slots > 0)
     {
-        float lowestDist = DEFAULT_VISIBILITY_DISTANCE;
+        float lowestDist = std::numeric_limits<float>::max();
 
         float x_lowest = GetPositionX();
         float y_lowest = GetPositionY();

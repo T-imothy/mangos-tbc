@@ -47,7 +47,7 @@ INSTANTIATE_SINGLETON_1(BattleGroundMgr);
 /***            BATTLEGROUND MANAGER                   ***/
 /*********************************************************/
 
-BattleGroundMgr::BattleGroundMgr() : m_arenaTesting(false), m_testing(false)
+BattleGroundMgr::BattleGroundMgr() : m_arenaTesting(false), m_testing(false), m_nextPvpStatsBattleGroundId(1)
 {
     for (uint8 i = BATTLEGROUND_TYPE_NONE; i < MAX_BATTLEGROUND_TYPE_ID; ++i)
         m_battleGrounds[i].clear();
@@ -430,13 +430,10 @@ BattleGround* BattleGroundMgr::CreateNewBattleGround(BattleGroundTypeId bgTypeId
     // must occur before CreateBgMap - used to detect difficulty of BG
     bg->SetBracketId(bracketId);
 
-    // will also set m_bgMap, instanceid
+    // will also set m_bgMap, instanceid and reset the new bg (set status to status_wait_queue from status_none)
     sMapMgr.CreateBgMap(bg->GetMapId(), instanceId, bg);
 
     bg->SetClientInstanceId(clientInstanceId);
-
-    // reset the new bg (set status to status_wait_queue from status_none)
-    bg->Reset();
 
     // set bg parameters (must occur after reset!)
     bg->SetArenaType(arenaType);
@@ -515,6 +512,24 @@ void BattleGroundMgr::AddBattleGround(uint32 instanceId, BattleGroundTypeId bgTy
 }
 
 /**
+  Method that gets the first free id of pvpstats_battlegrounds, once at startup
+*/
+void BattleGroundMgr::LoadPvpStatsBattleGroundId()
+{
+    auto queryResult = CharacterDatabase.Query("SELECT MAX(id) FROM pvpstats_battlegrounds");
+    if (queryResult)
+        m_nextPvpStatsBattleGroundId = (*queryResult)[0].GetUInt64() + 1;
+}
+
+// levels in each bracket of a battleground, the field from which the client shows the level range of a bracket
+static uint32 GetLevelsPerBracket(BattleGroundTypeId bgTypeId)
+{
+    BattlemasterListEntry const* bl = sBattlemasterListStore.LookupEntry(bgTypeId);
+    assert(bl);
+    return bl->levelsPerBracket;
+}
+
+/**
   Method that loads battleground data from DB
 */
 void BattleGroundMgr::CreateInitialBattleGrounds()
@@ -567,6 +582,13 @@ void BattleGroundMgr::CreateInitialBattleGrounds()
         {
             MinLvl = bl->minLevel;
             MaxLvl = bl->maxLevel;
+        }
+
+        uint32 levelsPerBracket = GetLevelsPerBracket(bgTypeId);
+        if (levelsPerBracket == 0 || (MaxLvl - MinLvl) / levelsPerBracket >= MAX_BATTLEGROUND_BRACKETS)
+        {
+            sLog.outErrorDb("Table `battleground_template` for id %u has levels %u-%u: more than %u brackets of %u levels. BG not created.", bgTypeId, MinLvl, MaxLvl, MAX_BATTLEGROUND_BRACKETS, levelsPerBracket);
+            continue;
         }
 
         float allianceStartLoc[4];
@@ -840,14 +862,14 @@ void BattleGroundMgr::RewardArenaSeason(uint32 seasonId)
     });
 
     // Remove Gladiator, Duelist and Rival from every offline player
-    CharacterDatabase.PExecute("UPDATE characters a SET knownTitles="
-        "CONCAT(CAST(TRIM(SUBSTRING_INDEX(knownTitles, ' ', 1))  AS UNSIGNED) &~0xE0000000, ' ', SUBSTR(knownTitles, LOCATE(' ', knownTitles)))"
-        "WHERE(CAST(TRIM(SUBSTRING_INDEX(knownTitles, ' ', 1))  AS UNSIGNED) & 0xE0000000) != 0");
+    CharacterDatabase.PExecute("UPDATE characters SET knownTitles = "
+        _CONCAT3_("(CAST(TRIM(SUBSTR(knownTitles, 1, INSTR(knownTitles, ' ') - 1)) AS UNSIGNED) & ~0xE0000000)", "' '", "SUBSTR(knownTitles, INSTR(knownTitles, ' '))")
+        " WHERE INSTR(knownTitles, ' ') > 0 AND (CAST(TRIM(SUBSTR(knownTitles, 1, INSTR(knownTitles, ' ') - 1)) AS UNSIGNED) & 0xE0000000) != 0");
 
     // Remove Challenger from every offline player
-    CharacterDatabase.PExecute("UPDATE characters a SET knownTitles ="
-        "CONCAT(SUBSTRING_INDEX(knownTitles, ' ', 1), ' ', CAST(TRIM(SUBSTR(knownTitles, LOCATE(' ', knownTitles)))  AS UNSIGNED) &~0x00000001)"
-        "WHERE(CAST(TRIM(SUBSTR(knownTitles, LOCATE(' ', knownTitles)))  AS UNSIGNED) & 0x00000001) != 0");
+    CharacterDatabase.PExecute("UPDATE characters SET knownTitles = "
+        _CONCAT3_("SUBSTR(knownTitles, 1, INSTR(knownTitles, ' ') - 1)", "' '", "(CAST(TRIM(SUBSTR(knownTitles, INSTR(knownTitles, ' '))) AS UNSIGNED) & ~0x00000001)")
+        " WHERE INSTR(knownTitles, ' ') > 0 AND (CAST(TRIM(SUBSTR(knownTitles, INSTR(knownTitles, ' '))) AS UNSIGNED) & 0x00000001) != 0");
 
     CharacterDatabase.PExecute("UPDATE characters SET totalHonorPoints=4*arenaPoints,arenaPoints=0");
 
@@ -1337,24 +1359,16 @@ void BattleGroundMgr::LoadBattleEventIndexes(bool reload)
 
 uint32 BattleGroundMgr::GetMinLevelForBattleGroundBracketId(BattleGroundBracketId bracket_id, BattleGroundTypeId bgTypeId) const
 {
-    if (bracket_id < 1)
-        return 0;
-
-    if (bracket_id > BG_BRACKET_ID_LAST)
-        bracket_id = BG_BRACKET_ID_LAST;
-
     BattleGround* bg = GetBattleGroundTemplate(bgTypeId);
     assert(bg);
-    return 10 * bracket_id + bg->GetMinLevel();
+    return std::min(bg->GetMinLevel() + uint32(bracket_id) * GetLevelsPerBracket(bgTypeId), bg->GetMaxLevel());
 }
 
 uint32 BattleGroundMgr::GetMaxLevelForBattleGroundBracketId(BattleGroundBracketId bracket_id, BattleGroundTypeId bgTypeId) const
 {
-    if (bracket_id >= BG_BRACKET_ID_LAST)
-        return 255;                                         // hardcoded max level
-
-    // for example EOTS - min level 61 but max level for bracket 69
-    return (GetMinLevelForBattleGroundBracketId(bracket_id, bgTypeId) / 10 * 10) + 9;
+    BattleGround* bg = GetBattleGroundTemplate(bgTypeId);
+    assert(bg);
+    return std::min(bg->GetMinLevel() + (uint32(bracket_id) + 1) * GetLevelsPerBracket(bgTypeId) - 1, bg->GetMaxLevel());
 }
 
 BattleGroundBracketId BattleGroundMgr::GetBattleGroundBracketIdFromLevel(BattleGroundTypeId bgTypeId, uint32 playerLevel) const
@@ -1364,10 +1378,7 @@ BattleGroundBracketId BattleGroundMgr::GetBattleGroundBracketIdFromLevel(BattleG
     if (playerLevel < bg->GetMinLevel())
         return BG_BRACKET_ID_FIRST;
 
-    // for example EOTS - min level 61 but max level for bracket 69
-    uint32 bracket_id = (playerLevel - (bg->GetMinLevel() / 10 * 10)) / 10;
-    if (bracket_id > MAX_BATTLEGROUND_BRACKETS)
-        return BG_BRACKET_ID_LAST;
-
-    return BattleGroundBracketId(bracket_id);
+    // levels above the BG max level belong to its last bracket
+    uint32 level = std::min(playerLevel, bg->GetMaxLevel());
+    return BattleGroundBracketId((level - bg->GetMinLevel()) / GetLevelsPerBracket(bgTypeId));
 }

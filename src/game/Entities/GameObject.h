@@ -621,6 +621,11 @@ struct GameObjectInfo
             default: return false;
         }
     }
+
+    HighGuid GetHighGuid() const
+    {
+        return type == GAMEOBJECT_TYPE_TRANSPORT ? HIGHGUID_TRANSPORT : HIGHGUID_GAMEOBJECT;
+    }
 };
 
 // GCC have alternative #pragma pack() syntax and old gcc version not support pack(pop), also any gcc version not support it at some platform
@@ -814,6 +819,7 @@ class GameObject : public WorldObject
 
         Unit* GetOwner() const;
         WorldObject* GetSpawner() const;
+        WorldObject* GetAuraCaster() override;
 
         void SetSpellId(uint32 id)
         {
@@ -958,6 +964,7 @@ class GameObject : public WorldObject
         bool IsAtInteractDistance(Player const* player, uint32 maxRange = 0) const;
 
         SpellEntry const* GetSpellForLock(Player const* player) const;
+        bool KeepsLockWhenOpened() const;
 
         float GetStationaryX() const { if (GetGOInfo()->type != GAMEOBJECT_TYPE_MO_TRANSPORT) return m_stationaryPosition.GetPositionX(); return 0.f; }
         float GetStationaryY() const { if (GetGOInfo()->type != GAMEOBJECT_TYPE_MO_TRANSPORT) return m_stationaryPosition.GetPositionY(); return 0.f; }
@@ -999,6 +1006,7 @@ class GameObject : public WorldObject
         bool        m_spawnedByDefault;
         time_t      m_cooldownTime;                         // used as internal reaction delay time store (not state change reaction).
         // For traps/goober this: spell casting cooldown, for doors/buttons: reset time.
+        TimePoint   m_inUseEndTime;                         // door a player activated: end of its GO_FLAG_IN_USE (max if no player did)
 
         uint32      m_captureTimer;                         // (msecs) timer used for capture points
         float       m_captureSlider;                        // capture point slider value in range of [0..100]

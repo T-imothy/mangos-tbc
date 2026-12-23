@@ -40,10 +40,6 @@
 #include "AI/ScriptDevAI/ScriptDevAIMgr.h"
 #include "Anticheat/Anticheat.hpp"
 
-#ifdef BUILD_DEPRECATED_PLAYERBOT
-#include "PlayerBot/Base/PlayerbotMgr.h"
-#endif
-
 #ifdef ENABLE_PLAYERBOTS
 #include "playerbot/playerbot.h"
 #include "playerbot/PlayerbotAIConfig.h"
@@ -134,6 +130,15 @@ void PlayerbotHolder::HandlePlayerBotLoginCallback(QueryResult* dummy, SqlQueryH
     if (!bot)
     {
         sLog.outError("Error logging in bot %d, please try to reset all random bots", guid);
+        return;
+    }
+
+    // A character that fails to load stays on the session, kicked and never added to the world or the object
+    // accessor. Registering it would save it without a map when the bot logs out.
+    if (sObjectMgr.GetPlayer(bot->GetObjectGuid(), false) != bot)
+    {
+        sLog.outError("Error logging in bot %d, the character failed to load", guid);
+        delete botSession;                                  // logs out and deletes the unloaded player without saving it
         return;
     }
 
@@ -258,34 +263,6 @@ class CharacterHandler
                 session->HandlePlayerLogin((LoginQueryHolder*)holder);
 #endif
         }
-
-#ifdef BUILD_DEPRECATED_PLAYERBOT
-        // This callback is different from the normal HandlePlayerLoginCallback in that it
-        // sets up the bot's world session and also stores the pointer to the bot player in the master's
-        // world session m_playerBots map
-        void HandlePlayerBotLoginCallback(QueryResult* /*dummy*/, SqlQueryHolder* holder)
-        {
-            if (!holder)
-                return;
-
-            LoginQueryHolder* lqh = (LoginQueryHolder*) holder;
-
-            WorldSession* masterSession = sWorld.FindSession(lqh->GetAccountId());
-
-            if (! masterSession || sObjectMgr.GetPlayer(lqh->GetGuid()))
-            {
-                delete holder;
-                return;
-            }
-
-            // The bot's WorldSession is owned by the bot's Player object
-            // The bot's WorldSession is deleted by PlayerbotMgr::LogoutPlayerBot
-            WorldSession* botSession = new WorldSession(lqh->GetAccountId(), nullptr, SEC_PLAYER, masterSession->GetExpansion(), 0, DEFAULT_LOCALE, masterSession->GetAccountName(), 0, masterSession->GetRecruitingFriendId(), false);
-            botSession->SetNoAnticheat();
-            botSession->HandlePlayerLogin(lqh); // will delete lqh
-            masterSession->GetPlayer()->GetPlayerbotMgr()->OnBotLogin(botSession->GetPlayer());
-        }
-#endif
 } chrHandler;
 
 void WorldSession::HandleCharEnum(std::unique_ptr<QueryResult> queryResult)
@@ -300,6 +277,13 @@ void WorldSession::HandleCharEnum(std::unique_ptr<QueryResult> queryResult)
     {
         do
         {
+            // the client rejects the whole list beyond 10 characters
+            if (num == 10)
+            {
+                sLog.outError("Account %u has more than 10 characters, only the first 10 are listed.", GetAccountId());
+                break;
+            }
+
             uint32 guidlow = (*queryResult)[0].GetUInt32();
             DETAIL_LOG("Build enum data for char guid %u from account %u.", guidlow, GetAccountId());
             if (Player::BuildEnumData(queryResult.get(), data))
@@ -704,29 +688,6 @@ void WorldSession::HandlePlayerLoginOpcode(WorldPacket& recv_data)
     CharacterDatabase.DelayQueryHolder(&chrHandler, &CharacterHandler::HandlePlayerLoginCallback, holder);
 }
 
-#ifdef BUILD_DEPRECATED_PLAYERBOT
-// Can't easily reuse HandlePlayerLoginOpcode for logging in bots because it assumes
-// a WorldSession exists for the bot. The WorldSession for a bot is created after the character is loaded.
-void PlayerbotMgr::LoginPlayerBot(ObjectGuid playerGuid)
-{
-    // has bot already been added?
-    if (sObjectMgr.GetPlayer(playerGuid))
-        return;
-
-    uint32 accountId = sObjectMgr.GetPlayerAccountIdByGUID(playerGuid);
-    if (accountId == 0)
-        return;
-
-    LoginQueryHolder* holder = new LoginQueryHolder(accountId, playerGuid);
-    if (!holder->Initialize())
-    {
-        delete holder;                                      // delete all unprocessed queries
-        return;
-    }
-    CharacterDatabase.DelayQueryHolder(&chrHandler, &CharacterHandler::HandlePlayerBotLoginCallback, holder);
-}
-#endif
-
 void WorldSession::HandlePlayerLogin(LoginQueryHolder* holder)
 {
     ObjectGuid playerGuid = holder->GetGuid();
@@ -853,7 +814,22 @@ void WorldSession::HandlePlayerLogin(LoginQueryHolder* holder)
     uint32 miscRequirement = 0;
     AreaLockStatus lockStatus = AREA_LOCKSTATUS_OK;
     if (AreaTrigger const* at = sObjectMgr.GetMapEntranceTrigger(pCurrChar->GetMapId()))
+    {
         lockStatus = pCurrChar->GetAreaTriggerLockStatus(at, miscRequirement, true);
+        // a player already in the map may have come through any of its entrances
+        if (lockStatus != AREA_LOCKSTATUS_OK)
+        {
+            for (uint32 triggerId : sObjectMgr.GetMapEntranceTriggers(pCurrChar->GetMapId()))
+            {
+                uint32 entranceRequirement = 0;
+                if (pCurrChar->GetAreaTriggerLockStatus(sObjectMgr.GetAreaTrigger(triggerId), entranceRequirement, true) == AREA_LOCKSTATUS_OK)
+                {
+                    lockStatus = AREA_LOCKSTATUS_OK;
+                    break;
+                }
+            }
+        }
+    }
     else
     {
         // Some basic checks in case of a map without areatrigger
@@ -1011,12 +987,7 @@ void WorldSession::HandlePlayerReconnect()
     m_playerLoading = true;
 
     // reset all visible objects to be able to resend them
-    for (auto guid : _player->m_clientGUIDs)
-    {
-        if (WorldObject* object = _player->GetMap()->GetWorldObject(guid))
-            object->RemoveClientIAmAt(_player);
-    }
-    _player->m_clientGUIDs.clear();
+    _player->ForgetClientObjects();
 
     m_initialZoneUpdated = false;
 

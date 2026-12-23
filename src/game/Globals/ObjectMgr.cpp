@@ -937,7 +937,7 @@ void ObjectMgr::LoadCreatureClassLvlStats()
             // cCLS.BaseHealth -= std::min(cCLS.BaseHealth, std::max(0u, (uint32)Unit::GetHealthBonusFromStamina(cCLS.Stamina)));
             cCLS.BaseMana -= std::min(cCLS.BaseMana, std::max(0u, (uint32)Unit::GetManaBonusFromIntellect(cCLS.Intellect)));
             // cCLS.BaseMeleeAttackPower -= std::min(cCLS.BaseMeleeAttackPower, std::max(0.f, float(cCLS.Strength >= 10 ? (cCLS.Strength - 10) * 2 : 0)));
-            cCLS.BaseRangedAttackPower -= std::min(cCLS.BaseRangedAttackPower, std::max(0.f, float(cCLS.Agility >= 10 ? (cCLS.Agility - 10) : 0)));
+            // cCLS.BaseRangedAttackPower -= std::min(cCLS.BaseRangedAttackPower, std::max(0.f, float(cCLS.Agility >= 10 ? (cCLS.Agility - 10) : 0)));
             cCLS.BaseArmor -= std::min(cCLS.BaseArmor, std::max(0u, cCLS.Agility * 2));
         }
         ++storedRow;
@@ -1270,6 +1270,7 @@ std::shared_ptr<CreatureSpellListContainer> ObjectMgr::LoadCreatureSpellLists()
 
             spell.DisabledForAI = !spellInfo || spellInfo->HasAttribute(SPELL_ATTR_EX_NO_AUTOCAST_AI);
             newContainer->spellLists[spell.Id].Spells.emplace(spell.Position, spell);
+            ++count;
         } while (result->NextRow());
     }
 
@@ -1673,12 +1674,12 @@ void ObjectMgr::LoadSpawnGroups()
                     {
                         if (CreatureInfo const* cinfo = GetCreatureTemplate(data.Entry))
                         {
-                            if (actives && (cinfo->ExtraFlags & CREATURE_EXTRA_FLAG_ACTIVE) != 0)
+                            if (actives && cinfo->HasFlag(CREATURE_EXTRA_FLAG_ACTIVE))
                             {
                                 entry.Active = true;
                                 break;
                             }
-                            else if (specials && cinfo->IsLargeOrBiggerCreature())
+                            else if (specials && cinfo->IsSpecialActive())
                             {
                                 entry.Large = true;
                                 break;
@@ -2390,9 +2391,9 @@ void ObjectMgr::LoadCreatures()
         {
             AddCreatureToGrid(guid, &data);
 
-            if (sWorld.getConfig(CONFIG_BOOL_AUTOLOAD_ACTIVE) && cInfo && cInfo->ExtraFlags & CREATURE_EXTRA_FLAG_ACTIVE)
+            if (sWorld.getConfig(CONFIG_BOOL_AUTOLOAD_ACTIVE) && cInfo && cInfo->HasFlag(CREATURE_EXTRA_FLAG_ACTIVE))
                 m_activeCreatures.emplace(data.mapid, guid);
-            else if (sWorld.getConfig(CONFIG_BOOL_SPECIALS_ACTIVE) && cInfo && cInfo->IsLargeOrBiggerCreature())
+            else if (sWorld.getConfig(CONFIG_BOOL_SPECIALS_ACTIVE) && cInfo && cInfo->IsSpecialActive())
                 m_largeCreatures.emplace(data.mapid, guid);
         }
 
@@ -2735,9 +2736,9 @@ void ObjectMgr::LoadGameObjectTemplateAddons()
 
 		GameObjectTemplateAddon& gameObjectAddon = m_gameobjectAddonTemplates[entry];
 
-		for (uint32 i = 1; i < gameObjectAddon.artKits.size(); ++i)
+        for (uint32 i = 0; i < gameObjectAddon.artKits.size(); ++i)
 		{
-			uint32 artKitID = fields[i].GetUInt32();
+            uint32 artKitID = fields[i + 1].GetUInt32();
 			if (!artKitID)
 				continue;
 
@@ -2749,6 +2750,8 @@ void ObjectMgr::LoadGameObjectTemplateAddons()
 
 			gameObjectAddon.artKits[i] = artKitID;
 		}
+
+        ++count;
 	} while (result->NextRow());
 
     sLog.outString(">> Loaded %u gameobject_template_addon entries", count);
@@ -6514,8 +6517,8 @@ void ObjectMgr::LoadAreatriggerLocales()
 
 void ObjectMgr::GenerateZoneAndAreaIds()
 {
-    WorldDatabase.DirectExecute("TRUNCATE creature_zone");
-    WorldDatabase.DirectExecute("TRUNCATE gameobject_zone");
+    WorldDatabase.DirectExecute(_TRUNCATE_ " creature_zone");
+    WorldDatabase.DirectExecute(_TRUNCATE_ " gameobject_zone");
 
     std::string baseCreature = "INSERT INTO creature_zone(Guid, ZoneId, AreaId, WmoGroupId) VALUES";
     int i = 0;
@@ -6624,7 +6627,7 @@ void ObjectMgr::ReturnOrDeleteOldMails(bool serverUp)
 
         Player* pl = nullptr;
         if (serverUp)
-            pl = GetPlayer(m->receiverGuid);
+            pl = GetPlayer(m->receiverGuid, false);
         if (pl)
         {
             // this code will run very improbably (the time is between 4 and 5 am, in game is online a player, who has old mail
@@ -7200,6 +7203,18 @@ AreaTrigger const* ObjectMgr::GetMapEntranceTrigger(uint32 Map) const
     return compareTrigger;
 }
 
+/**
+ * Lists the areatriggers which teleport players to the given map
+ */
+std::vector<uint32> ObjectMgr::GetMapEntranceTriggers(uint32 mapId) const
+{
+    std::vector<uint32> triggers;
+    for (const auto& mAreaTrigger : mAreaTriggers)
+        if (mAreaTrigger.second.target_mapId == mapId)
+            triggers.push_back(mAreaTrigger.first);
+    return triggers;
+}
+
 void ObjectMgr::PackGroupIds()
 {
     // this routine renumbers groups in such a way so they start from 1 and go up
@@ -7257,25 +7272,26 @@ void ObjectMgr::PackGroupIds()
     sLog.outString();
 }
 
+// The id after the highest one used, 1 for an empty table. MAX gives a row for an empty table too: no row is a failed query,
+// and going on with 1 would delete the items of all the characters and give ids already used.
+static uint64 GetNextId(DatabaseType& database, char const* sql)
+{
+    std::unique_ptr<QueryResult> result = database.Query(sql);
+    if (!result)
+    {
+        sLog.outError("Failed query at startup, the server stops to protect the characters: %s", sql);
+        Log::WaitBeforeContinueIfNeed();
+        exit(1);
+    }
+
+    return (*result)[0].GetUInt64() + 1;
+}
+
 void ObjectMgr::SetHighestGuids()
 {
-    auto result = CharacterDatabase.Query("SELECT MAX(guid) FROM characters");
-    if (result)
-    {
-        m_CharGuids.Set((*result)[0].GetUInt32() + 1);
-    }
-
-    result = WorldDatabase.Query("SELECT MAX(guid) FROM creature");
-    if (result)
-    {
-        m_FirstTemporaryCreatureGuid = (*result)[0].GetUInt32() + 1;
-    }
-
-    result = CharacterDatabase.Query("SELECT MAX(guid) FROM item_instance");
-    if (result)
-    {
-        m_ItemGuids.Set((*result)[0].GetUInt32() + 1);
-    }
+    m_CharGuids.Set(uint32(GetNextId(CharacterDatabase, "SELECT MAX(guid) FROM characters")));
+    m_FirstTemporaryCreatureGuid = uint32(GetNextId(WorldDatabase, "SELECT MAX(guid) FROM creature"));
+    m_ItemGuids.Set(uint32(GetNextId(CharacterDatabase, "SELECT MAX(guid) FROM item_instance")));
 
     // Cleanup other tables from nonexistent guids (>=m_hiItemGuid)
     CharacterDatabase.BeginTransaction();
@@ -7285,53 +7301,14 @@ void ObjectMgr::SetHighestGuids()
     CharacterDatabase.PExecute("DELETE FROM guild_bank_item WHERE item_guid >= '%u'", m_ItemGuids.GetNextAfterMaxUsed());
     CharacterDatabase.CommitTransaction();
 
-    result = WorldDatabase.Query("SELECT MAX(guid) FROM gameobject");
-    if (result)
-    {
-        m_FirstTemporaryGameObjectGuid = (*result)[0].GetUInt32() + 1;
-    }
-
-    result = CharacterDatabase.Query("SELECT MAX(id) FROM auction");
-    if (result)
-    {
-        m_AuctionIds.Set((*result)[0].GetUInt32() + 1);
-    }
-
-    result = CharacterDatabase.Query("SELECT MAX(id) FROM mail");
-    if (result)
-    {
-        m_MailIds.Set((*result)[0].GetUInt32() + 1);
-    }
-
-    result = CharacterDatabase.Query("SELECT MAX(id) FROM item_text");
-    if (result)
-    {
-        m_ItemTextIds.Set((*result)[0].GetUInt32() + 1);
-    }
-
-    result = CharacterDatabase.Query("SELECT MAX(guid) FROM corpse");
-    if (result)
-    {
-        m_CorpseGuids.Set((*result)[0].GetUInt32() + 1);
-    }
-
-    result = CharacterDatabase.Query("SELECT MAX(arenateamid) FROM arena_team");
-    if (result)
-    {
-        m_ArenaTeamIds.Set((*result)[0].GetUInt32() + 1);
-    }
-
-    result = CharacterDatabase.Query("SELECT MAX(guildid) FROM guild");
-    if (result)
-    {
-        m_GuildIds.Set((*result)[0].GetUInt32() + 1);
-    }
-
-    result = CharacterDatabase.Query("SELECT MAX(groupId) FROM `groups`");
-    if (result)
-    {
-        m_GroupGuids.Set((*result)[0].GetUInt32() + 1);
-    }
+    m_FirstTemporaryGameObjectGuid = uint32(GetNextId(WorldDatabase, "SELECT MAX(guid) FROM gameobject"));
+    m_AuctionIds.Set(uint32(GetNextId(CharacterDatabase, "SELECT MAX(id) FROM auction")));
+    m_MailIds.Set(uint32(GetNextId(CharacterDatabase, "SELECT MAX(id) FROM mail")));
+    m_ItemTextIds.Set(uint32(GetNextId(CharacterDatabase, "SELECT MAX(id) FROM item_text")));
+    m_CorpseGuids.Set(uint32(GetNextId(CharacterDatabase, "SELECT MAX(guid) FROM corpse")));
+    m_ArenaTeamIds.Set(uint32(GetNextId(CharacterDatabase, "SELECT MAX(arenateamid) FROM arena_team")));
+    m_GuildIds.Set(uint32(GetNextId(CharacterDatabase, "SELECT MAX(guildid) FROM guild")));
+    m_GroupGuids.Set(uint32(GetNextId(CharacterDatabase, "SELECT MAX(groupId) FROM `groups`")));
 
     // setup reserved ranges for static guids spawn
     m_StaticCreatureGuids.Set(m_FirstTemporaryCreatureGuid);
@@ -7610,10 +7587,9 @@ std::vector<uint32> ObjectMgr::LoadGameobjectInfo()
             {
                 if (goInfo->trap.lockId)
                     CheckGOLockId(goInfo, goInfo->trap.lockId, 0);
-                /* disable check for while, too many nonexistent spells
+
                 if (goInfo->trap.spellId)                   // spell
-                    CheckGOSpellId(goInfo,goInfo->trap.spellId,3);
-                */
+                    CheckGOSpellId(goInfo, goInfo->trap.spellId, 3);
                 break;
             }
             case GAMEOBJECT_TYPE_CHAIR:                     // 7
@@ -10539,10 +10515,12 @@ void ObjectMgr::LoadCreatureTemplateSpells(std::shared_ptr<CreatureSpellListCont
                 spell.DisabledForAI = !spellInfo || spellInfo->HasAttribute(SPELL_ATTR_EX_NO_AUTOCAST_AI);
                 spells.emplace(i, spell);
             }
+
+            ++count;
         } while (result->NextRow());
     }
 
-    sLog.outString(">> Loaded %u creature_cooldowns definitions", count);
+    sLog.outString(">> Loaded %u creature_template_spells definitions", count);
     sLog.outString();
 }
 
@@ -10578,6 +10556,7 @@ void ObjectMgr::LoadCreatureCooldowns()
                 continue;
             }
             m_creatureCooldownMap[entry][spellId] = std::make_pair(cooldownMin, cooldownMax);
+            ++count;
         } while (queryResult->NextRow());
     }
 

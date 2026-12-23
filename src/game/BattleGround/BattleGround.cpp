@@ -784,13 +784,8 @@ void BattleGround::EndBattleGround(Team winner)
         uint8 battleground_bracket = GetMinLevel() / 10;
         uint8 battleground_type = (uint8)GetTypeId();
 
-        // query next id
-        auto queryResult = CharacterDatabase.Query("SELECT MAX(id) FROM pvpstats_battlegrounds");
-        if (queryResult)
-        {
-            Field* fields = queryResult->Fetch();
-            battleground_id = fields[0].GetUInt64() + 1;
-        }
+        // the id comes from a counter: reading MAX(id) here would give the same id to two battlegrounds ending before the first insert runs
+        battleground_id = sBattleGroundMgr.GeneratePvpStatsBattleGroundId();
 
         stmt.PExecute(battleground_id, bgScoresWinner, battleground_bracket, battleground_type);
     }
@@ -827,6 +822,17 @@ void BattleGround::EndBattleGround(Team winner)
             SetArenaTeamRatingChangeForTeam(ALLIANCE, ARENA_TIMELIMIT_POINTS_LOSS);
             SetArenaTeamRatingChangeForTeam(HORDE, ARENA_TIMELIMIT_POINTS_LOSS);
         }
+    }
+
+    // The fights end before anything is frozen: a possession ends with its channel, and the unit it held is frozen with the others
+    for (auto& m_Player : m_players)
+    {
+        if (m_Player.second.offlineRemoveTime)
+            continue;
+
+        // needed cause else in av some creatures will kill the players at the end
+        if (Player* plr = sObjectMgr.GetPlayer(m_Player.first))
+            plr->CombatStopWithPets(true);
     }
 
     auto& objectStore = GetBgMap()->GetObjectsStore();
@@ -868,15 +874,40 @@ void BattleGround::EndBattleGround(Team winner)
         if (plr->HasAuraType(SPELL_AURA_SPIRIT_OF_REDEMPTION))
             plr->RemoveSpellsCausingAura(SPELL_AURA_MOD_SHAPESHIFT);
 
+        // a player killed in the update that ends the battleground becomes a corpse here, as at its next update
+        if (plr->GetDeathState() == JUST_DIED)
+            plr->KillPlayer();
+
+        BlockMovement(plr);
+
+        // The client stops its player without telling the other clients: a living player or a ghost is stopped for everyone,
+        // while a corpse stays where it lies. Every player is stunned like the creatures, before a corpse or a ghost is raised.
+        const bool isCorpse = !plr->IsAlive() && !plr->HasAuraType(SPELL_AURA_GHOST);
+        if (isCorpse)
+        {
+            // the death has already rooted the corpse: it only takes the stun
+            plr->addUnitState(UNIT_STAT_STUNNED);
+            plr->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_STUNNED);
+        }
+        else
+        {
+            plr->StopMoving(true);
+            if (plr->SetStunned(true))
+            {
+                // the new stun turns the player to its target, or keeps it facing its way
+                Unit* target = plr->GetMap()->GetUnit(plr->GetSelectionGuid());
+                plr->SetFacingTo(target && target != plr ? plr->GetAngle(target) : plr->GetOrientation());
+                plr->SetStandState(UNIT_STAND_STATE_STAND);
+            }
+        }
+
         if (!plr->IsAlive())
         {
             plr->ResurrectPlayer(1.0f);
             plr->SpawnCorpseBones();
-        }
-        else
-        {
-            // needed cause else in av some creatures will kill the players at the end
-            plr->CombatStop();
+            // a raised corpse stays stunned, a raised ghost is unrooted and leaves the stun
+            if (!isCorpse)
+                plr->SetStunned(false);
         }
 
         // this line is obsolete - team is set ALWAYS
@@ -923,10 +954,6 @@ void BattleGround::EndBattleGround(Team winner)
         }
         else
             RewardMark(plr, ITEM_LOSER_COUNT);
-
-        plr->CombatStopWithPets(true);
-
-        BlockMovement(plr);
 
         sBattleGroundMgr.BuildPvpLogDataPacket(data, this);
         plr->GetSession()->SendPacket(data);
@@ -1365,7 +1392,8 @@ void BattleGround::StartBattleGround()
 {
     SetStartTime(0);
 
-    // expects to be already added in free queue
+    // already added to the free slot queue by the queue that created it
+    m_hasBgFreeSlotQueue = true;
 
     // add bg to update list
     // This must be done here, because we need to have already invited some players when first BG::Update() method is executed
@@ -1807,8 +1835,9 @@ void BattleGround::OpenDoorEvent(uint8 event1, uint8 event2 /*=0*/)
   @param    event1
   @param    event2
   @param    spawn
+  @param    despawnCreatures    false: the creatures of the event that ends are not despawned
 */
-void BattleGround::SpawnEvent(uint8 event1, uint8 event2, bool spawn)
+void BattleGround::SpawnEvent(uint8 event1, uint8 event2, bool spawn, bool despawnCreatures /*= true*/)
 {
     // stop if we want to spawn something which was already spawned
     // or despawn something which was already despawned
@@ -1818,8 +1847,8 @@ void BattleGround::SpawnEvent(uint8 event1, uint8 event2, bool spawn)
 
     if (spawn)
     {
-        // if event gets spawned, the current active event mus get despawned
-        SpawnEvent(event1, m_activeEvents[event1], false);
+        // if event gets spawned, the current active event must end
+        SpawnEvent(event1, m_activeEvents[event1], false, despawnCreatures);
         m_activeEvents[event1] = event2;                    // set this event to active
     }
     else
@@ -1827,7 +1856,12 @@ void BattleGround::SpawnEvent(uint8 event1, uint8 event2, bool spawn)
 
     auto itr = m_eventObjects[MAKE_PAIR32(event1, event2)].creatures.begin();
     for (; itr != m_eventObjects[MAKE_PAIR32(event1, event2)].creatures.end(); ++itr)
-        ChangeBgCreatureSpawnState(*itr, (spawn) ? RESPAWN_IMMEDIATELY : RESPAWN_ONE_DAY);
+    {
+        if (spawn || despawnCreatures)
+            ChangeBgCreatureSpawnState(*itr, (spawn) ? RESPAWN_IMMEDIATELY : RESPAWN_ONE_DAY);
+        else
+            StopBgCreatureRespawn(*itr);
+    }
 
     auto itr2 = m_eventObjects[MAKE_PAIR32(event1, event2)].gameobjects.begin();
     for (; itr2 != m_eventObjects[MAKE_PAIR32(event1, event2)].gameobjects.end(); ++itr2)
@@ -1901,6 +1935,28 @@ void BattleGround::ChangeBgCreatureSpawnState(uint32 dbGuid, uint32 respawntime)
         obj->SetRespawnDelay(respawntime);
         obj->ForcedDespawn();
     }
+}
+
+/**
+  Method that stops a battleground creature from respawning without despawning it:
+  alive, it stays and fights; dead, its corpse stays until it decays
+
+  @param    creature guid
+*/
+void BattleGround::StopBgCreatureRespawn(uint32 dbGuid)
+{
+    Map* map = GetBgMap();
+
+    Creature* obj = map->GetCreature(dbGuid);
+    if (!obj)
+    {
+        map->GetSpawnManager().RespawnCreature(dbGuid, RESPAWN_ONE_DAY);
+        return;
+    }
+
+    obj->SetRespawnDelay(RESPAWN_ONE_DAY);
+    if (!obj->IsAlive())
+        obj->SetRespawnTime(RESPAWN_ONE_DAY);
 }
 
 /**

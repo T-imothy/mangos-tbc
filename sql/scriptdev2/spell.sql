@@ -22,6 +22,10 @@ INSERT INTO spell_scripts(Id, ScriptName) VALUES
 (15125,'spell_effect_summon_no_follow_movement'),
 (21688,'spell_effect_summon_no_follow_movement'),
 (22372,'spell_effect_summon_no_follow_movement'),
+(23034,'spell_effect_summon_despawn_on_summoner_death'),
+(23035,'spell_effect_summon_despawn_on_summoner_death'),
+(23538,'spell_effect_summon_despawn_on_summoner_death'),
+(23539,'spell_effect_summon_despawn_on_summoner_death'),
 (4130,'spell_banish_exile'),
 (4131,'spell_banish_exile'),
 (4132,'spell_banish_exile'),
@@ -77,8 +81,11 @@ INSERT INTO spell_scripts(Id, ScriptName) VALUES
 (17244,'spell_anastari_possess'),
 (17536,'spell_awaken_kerlonian'),
 (18153,'spell_kodo_kombobulator'),
+(18172,'spell_kodo_kombobulator_player_buff'),
+(18269,'spell_kodo_kombobulator_despawn'),
 (18969,'spell_taelan_death'),
 (19134,'spell_intimidating_shout'),
+(19636,'spell_fire_blossom'),
 (19707,'spell_hate_to_half'),
 (19832,'spell_possess_razorgore'),
 (19872,'spell_calm_dragonkin'),
@@ -236,6 +243,7 @@ INSERT INTO spell_scripts(Id, ScriptName) VALUES
 (28345,'spell_communique_trigger'),
 (31315,'spell_summon_boss'),
 (31770,'spell_guard_slipkik_trigger'),
+(27853,'spell_increased_healing_done_dummy'),
 (27855,'spell_increased_healing_done_dummy'),
 (28856,'spell_increased_healing_done_dummy'),
 (28851,'spell_increased_healing_done_dummy'),
@@ -416,6 +424,8 @@ INSERT INTO spell_scripts(Id, ScriptName) VALUES
 (32830,'spell_auchenai_possess'),
 (32756,'spell_shadowy_disguise'),
 (33953,'spell_spell_haste_healer_trinket'),
+(37705,'spell_spell_haste_healer_trinket'),
+(45059,'spell_spell_haste_healer_trinket'),
 (36557,'spell_cursed_scarab_periodic'),
 (36560,'spell_cursed_scarab_despawn_periodic'),
 (34874,'spell_despawn_underbog_mushrooms'),
@@ -520,6 +530,11 @@ INSERT INTO spell_scripts(Id, ScriptName) VALUES
 (40165,'spell_introspection_simon_game'),
 (40166,'spell_introspection_simon_game'),
 (40167,'spell_introspection_simon_game'),
+(40056,'spell_knockdown_fel_cannon_choose_loc'),
+(40109,'spell_knockdown_fel_cannon_the_bolt'),
+(40112,'spell_knockdown_fel_cannon_aggro_check'),
+(40119,'spell_knockdown_fel_cannon_aggro_burst'),
+(41598,'spell_knockdown_fel_cannon_bolt_pair'),
 (32686,'spell_earthquake_doomwalker'),
 (37127,'spell_mark_of_death'),
 (42783,'spell_wrath_of_the_astromancer'),
@@ -577,6 +592,7 @@ INSERT INTO spell_scripts(Id, ScriptName) VALUES
 (41545,'spell_soul_scream'),
 (40887,'spell_assist_bt'),
 (40892,'spell_fixate_bt'),
+(40081,'spell_free_friend'),
 (30745,'spell_target_fissures'),
 (30741,'spell_death_coil'),
 (34852,'spell_call_of_the_falcon'),
@@ -783,6 +799,7 @@ INSERT INTO spell_scripts(Id, ScriptName) VALUES
 (29354,'spell_gameobject_call_for_help_on_usage'), -- Mining (Master)
 (30434,'spell_gameobject_call_for_help_on_usage'), -- Elemental Seaforium Charge
 (34799,'spell_arcane_devastation'),
+(34697,'spell_allergic_reaction_aura'),
 (34700,'spell_allergic_reaction'),
 (34145,'spell_ritual_of_souls_dummy'),
 (34219,'spell_recharging_battery'),
@@ -791,7 +808,11 @@ INSERT INTO spell_scripts(Id, ScriptName) VALUES
 (35268,'spell_raging_flames_inferno'),
 (39346,'spell_raging_flames_inferno'),
 (34168,'spell_spore_cloud_underbog'),
-(33133,'spell_infinite_transform');
+(33133,'spell_infinite_transform'),
+(33937, 'spell_stun_phase_unit'),
+(34016, 'spell_stun_phase_unit'),
+(34023, 'spell_stun_phase_unit'),
+(34024, 'spell_stun_phase_unit');
 
 -- Wotlk
 INSERT INTO spell_scripts(Id, ScriptName) VALUES
@@ -826,6 +847,9 @@ INSERT INTO spell_scripts(Id, ScriptName) VALUES
 (30100, 'spell_taming_pet_rod'),
 (30103, 'spell_taming_pet_rod'),
 (30104, 'spell_taming_pet_rod'),
+(30647, 'spell_taming_pet_rod'),
+(30648, 'spell_taming_pet_rod'),
+(30652, 'spell_taming_pet_rod'),
 (19572,'spell_improved_mend_pet'),
 (19573,'spell_improved_mend_pet');
 

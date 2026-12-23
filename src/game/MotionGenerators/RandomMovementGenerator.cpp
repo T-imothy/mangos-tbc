@@ -52,11 +52,7 @@ void AbstractRandomMovementGenerator::Finalize(Unit& owner)
 {
     owner.clearUnitState(i_stateActive | i_stateMotion);
 
-    // Client-controlled unit should have control restored
-    if (const Player* controllingClientPlayer = owner.GetClientControlling())
-        controllingClientPlayer->UpdateClientControl(&owner, true);
-
-    // Stop any previously dispatched splines no matter the source
+    // Stop any previously dispatched splines no matter the source: a client gets its control back on a stopped unit
     if (!owner.movespline->Finalized())
     {
         if (owner.IsClientControlled())
@@ -64,6 +60,10 @@ void AbstractRandomMovementGenerator::Finalize(Unit& owner)
         else
             owner.InterruptMoving();
     }
+
+    // Client-controlled unit should have control restored
+    if (const Player* controllingClientPlayer = owner.GetClientControlling())
+        controllingClientPlayer->UpdateClientControl(&owner, true);
 }
 
 void AbstractRandomMovementGenerator::Interrupt(Unit& owner)
@@ -124,7 +124,7 @@ int32 AbstractRandomMovementGenerator::_setLocation(Unit& owner)
     if (i_pathLength != 0.0f)
         m_pathFinder->setPathLengthLimit(i_pathLength);
 
-    m_pathFinder->ComputePathToRandomPoint(Vector3(x, y, z), i_radius);
+    _computePath(owner, x, y, z);
 
     if ((m_pathFinder->getPathType() & PATHFIND_NOPATH) != 0)
         return 0;
@@ -146,6 +146,11 @@ int32 AbstractRandomMovementGenerator::_setLocation(Unit& owner)
         owner.addUnitState(i_stateMotion);
 
     return duration;
+}
+
+void AbstractRandomMovementGenerator::_computePath(Unit& owner, float x, float y, float z)
+{
+    m_pathFinder->ComputePathToRandomPoint(Vector3(x, y, z), i_radius);
 }
 
 ConfusedMovementGenerator::ConfusedMovementGenerator(float x, float y, float z) :
@@ -254,6 +259,17 @@ int32 FleeingMovementGenerator::_setLocation(Unit& owner)
         i_radius = frand(0.6f, 1.2f) * (MAX_QUIET_DISTANCE - MIN_QUIET_DISTANCE);
 
     return AbstractRandomMovementGenerator::_setLocation(owner);
+}
+
+void FleeingMovementGenerator::_computePath(Unit& owner, float x, float y, float z)
+{
+    owner.GetPosition(x, y, z);
+    float angle = 2.0f * M_PI_F * rand_norm_f();
+    Position pos = owner.GetFirstRandomAngleCollisionPosition(i_radius, angle);
+    x = pos.x;
+    y = pos.y;
+    z = pos.z + 0.5f; // under terrain prevention
+    m_pathFinder->calculate(x, y, z);
 }
 
 void PanicMovementGenerator::Initialize(Unit& owner)

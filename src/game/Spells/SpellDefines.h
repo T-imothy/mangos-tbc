@@ -271,6 +271,19 @@ enum SpellAttributesServerside
     SPELL_ATTR_SS_FACING_BACK                  = 0x00000008,
 };
 
+// spell_template.EffectMiscServerside1-3: what the base points of the effect stand for, set per effect on summon spells
+enum class SpellEffectBasePointsAffect : uint32
+{
+    NONE                     = 0,        // guessed from the summon properties
+    HEALTH                   = 1,        // tbc, wotlk
+    NUM_UNITS_MIN_ONE        = 2,        // tbc, wotlk - Num Units (Minimum 1)
+    SEAT_NUMBER              = 3,        // wotlk
+    RIDE_SPELL               = 4,        // wotlk
+    CREATURE_LEVEL           = 5,        // wotlk
+    MAX_SUMMONS              = 6,        // NYI - Max Summons (Totem Slot)
+    NUM_UNITS_FAIL_BELOW_ONE = 7,        // NYI - Num Units (fail if less than 1)
+};
+
 enum SpellCastResult : uint32
 {
     SPELL_FAILED_AFFECTING_COMBAT               = 0x00,

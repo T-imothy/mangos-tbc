@@ -957,7 +957,7 @@ bool CreatureEventAI::ProcessAction(CreatureEventAI_Action const& action, uint32
             if (hasCombatMovement && action.combat_movement.melee && m_creature->IsInCombat() && m_creature->GetVictim())
                 m_creature->SendMeleeAttackStart(*m_creature->GetVictim());
             else if (action.combat_movement.melee && m_creature->IsInCombat() && m_creature->GetVictim())
-                m_creature->SendMeleeAttackStop(*m_creature->GetVictim());
+                m_creature->SendMeleeAttackStop(m_creature->GetVictim());
             break;
         }
         case ACTION_T_SET_PHASE:
@@ -1535,19 +1535,34 @@ void CreatureEventAI::JustReachedHome()
 
 void CreatureEventAI::EnterEvadeMode()
 {
+    if (IsReturningHome())
+        return;
+
     UnitAI::EnterEvadeMode();
 
     // Handle Evade events
     IncreaseDepthIfNecessary();
     for (auto& i : m_CreatureEventAIList)
     {
-        if (i.event.event_type == EVENT_T_EVADE)
+        if (i.event.event_type == EVENT_T_EVADE && !i.event.evade.leashOnly)
             CheckAndReadyEventForExecution(i);
     }
     ProcessEvents();
 
     if ((m_despawnAggregationMask & AGGREGATION_EVADE) != 0)
         DespawnGuids(m_despawnGuids);
+}
+
+void CreatureEventAI::OnLeash()
+{
+    // Handle Evade events of the leash, before the evade itself
+    IncreaseDepthIfNecessary();
+    for (auto& i : m_CreatureEventAIList)
+    {
+        if (i.event.event_type == EVENT_T_EVADE && i.event.evade.leashOnly)
+            CheckAndReadyEventForExecution(i);
+    }
+    ProcessEvents();
 }
 
 void CreatureEventAI::JustDied(Unit* killer)

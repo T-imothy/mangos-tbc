@@ -27,6 +27,7 @@
 #include "Spells/SpellMgr.h"
 #include "World/World.h"
 #include "MotionGenerators/MovementGenerator.h"
+#include "MotionGenerators/HomeMovementGenerator.h"
 #include "Globals/ObjectMgr.h"
 #include <limits>
 
@@ -110,8 +111,20 @@ void UnitAI::EnterCombat(Unit*)
     }
 }
 
+bool UnitAI::IsReturningHome() const
+{
+    if (m_unit->IsInCombat() || m_unit->GetMotionMaster()->GetCurrentMovementGeneratorType() != HOME_MOTION_TYPE)
+        return false;
+
+    return static_cast<HomeMovementGenerator<Creature> const*>(m_unit->GetMotionMaster()->GetCurrent())->IsEvadeReturn();
+}
+
 void UnitAI::EnterEvadeMode()
 {
+    // evade requested again while running home: nothing left to do
+    if (IsReturningHome())
+        return;
+
     ClearCombatOnlyRoot();
     m_unit->RemoveAllAurasOnEvade();
     m_unit->CombatStopWithPets(true);
@@ -122,7 +135,7 @@ void UnitAI::EnterEvadeMode()
     if (GetReactState() != REACT_PASSIVE && m_unit->IsAlive() && !m_unit->IsBoarded())
     {
         if (!m_unit->IsImmobilizedState()) // if still rooted after aura removal - permarooted
-            m_unit->GetMotionMaster()->MoveTargetedHome();
+            m_unit->GetMotionMaster()->MoveTargetedHome(true, true);
         else
             triggerHome = true;
     }
@@ -265,8 +278,10 @@ CanCastResult UnitAI::DoCastSpellIfCan(Unit* target, uint32 spellId, uint32 cast
                     case SPELL_FAILED_TARGET_AURASTATE:
                     case SPELL_FAILED_TARGET_NO_WEAPONS:
                     case SPELL_FAILED_BAD_TARGETS:
+                    case SPELL_FAILED_TARGETS_DEAD:
                     case SPELL_FAILED_DONT_REPORT:
                     case SPELL_FAILED_NOT_BEHIND:
+                    case SPELL_FAILED_ALREADY_HAVE_SUMMON:
                         canCastResult = CAST_FAIL_MISCELLANEOUS;
                         break;
                     default: break;
@@ -537,6 +552,8 @@ void UnitAI::DetectOrAttack(Unit* who)
     if (!m_unit->IsEnemyCheckIgnoresLos() && !m_unit->IsWithinLOSInMap(who, true))
         return;
 
+    // a stealthed unit seen beyond its detection distance can only raise an alert
+    bool undetected = IsBeyondStealthDetection(who);
     if (!m_unit->GetVictim() && !m_unit->IsInCombat())
     {
         if (CanTriggerStealthAlert(who, attackRadius))
@@ -544,13 +561,17 @@ void UnitAI::DetectOrAttack(Unit* who)
             m_unit->SendAIReaction(AI_REACTION_ALERT);
             m_unit->SetFacingTo(m_unit->GetAngle(who));
             m_unit->GetMotionMaster()->MoveDistract(TIME_INTERVAL_LOOK);
+            m_lastStealthAlertTime = m_unit->GetMap()->GetCurrentClockTime();
+            // the next sight check decides on the attack, even when neither unit moves until then
+            m_unit->ScheduleAINotify(World::GetRelocationAINotifyDelay(), true);
             OnStealthAlert(who);
             return;
         }
 
-        AttackStart(who);
+        if (!undetected)
+            AttackStart(who);
     }
-    else if (m_unit->GetMap()->IsDungeon())
+    else if (m_unit->GetMap()->IsDungeon() && !undetected)
         m_unit->EngageInCombatWith(who);
 }
 
@@ -561,10 +582,26 @@ bool UnitAI::CanTriggerStealthAlert(Unit* who, float /*attackRadius*/) const
     if (m_unit->hasUnitState(UNIT_STAT_CAN_NOT_REACT_OR_LOST_CONTROL))
         return false;
 
+    if (m_unit->GetMap()->GetCurrentClockTime() < m_lastStealthAlertTime + std::chrono::milliseconds(TIME_INTERVAL_STEALTH_ALERT))
+        return false;
+
     if (m_unit->hasUnitState(UNIT_STAT_DISTRACTED))
         return false;
 
-    return who->HasStealthAura() && m_unit->GetDistance(who, true, DIST_CALC_NONE) > who->GetVisibilityData().GetStealthVisibilityDistance(m_unit);
+    return who->HasStealthAura();
+}
+
+bool UnitAI::IsBeyondStealthDetection(Unit* who) const
+{
+    if (!who->HasStealthAura())
+        return false;
+
+    // stealth detection (Shadow Sight) ignores the stealth detection distance
+    if (m_unit->HasAuraType(SPELL_AURA_DETECT_STEALTH))
+        return false;
+
+    float detectionDistance = who->GetVisibilityData().GetStealthVisibilityDistance(m_unit);
+    return m_unit->GetDistance(who, true, DIST_CALC_NONE) > detectionDistance * detectionDistance;
 }
 
 // ////////////////////////////////////////////////////////////////////////////////////////////////
@@ -1153,10 +1190,13 @@ bool UnitAI::IsMainSpellPrevented(SpellEntry const* spellInfo) const
 
 bool UnitAI::IsEligibleForDistancing() const
 {
+    if (!m_mainSpellInfo)
+        return false;
+
     if (m_unit->GetPowerType() != POWER_MANA)
         return true;
 
-    return m_mainSpellInfo && m_mainSpellCost * 2 < m_unit->GetPower(POWER_MANA);
+    return m_mainSpellCost * 2 < m_unit->GetPower(POWER_MANA);
 }
 
 void UnitAI::SpellListChanged()

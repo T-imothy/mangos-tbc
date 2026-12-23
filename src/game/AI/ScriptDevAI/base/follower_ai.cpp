@@ -19,11 +19,16 @@ enum
     POINT_COMBAT_START  = 0xFFFFFF
 };
 
-FollowerAI::FollowerAI(Creature* creature) : ScriptedAI(creature),
+FollowerAI::FollowerAI(Creature* creature) : FollowerAI(creature, 0)
+{
+}
+
+FollowerAI::FollowerAI(Creature* creature, uint32 combatActions) : ScriptedAI(creature, combatActions),
     m_updateFollowTimer(2500),
     m_followState(STATE_FOLLOW_NONE),
     m_questForFollow(nullptr)
-{}
+{
+}
 
 // This part provides assistance to a player that are attacked by pWho, even if out of normal aggro range
 // It will cause m_creature to attack pWho that are attacking _any_ player (which has been confirmed may happen also on offi)
@@ -104,6 +109,9 @@ void FollowerAI::CorpseRemoved(uint32& /*respawnDelay*/)
 
 void FollowerAI::EnterEvadeMode()
 {
+    if (IsReturningHome())
+        return;
+
     ResetTimersOnEvade();
     m_creature->RemoveAllAurasOnEvade();
     m_creature->CombatStopWithPets(true);
@@ -118,11 +126,14 @@ void FollowerAI::EnterEvadeMode()
             m_creature->GetCombatStartPosition(pos);
             m_creature->GetMotionMaster()->MovePoint(POINT_COMBAT_START, pos.GetPositionX(), pos.GetPositionY(), pos.GetPositionZ());
         }
+
+        // a follower never runs home, which clears it: its next fight records its own start
+        m_creature->SetCombatStartPosition(Position());
     }
     else
     {
         if (m_creature->IsAlive())
-            m_creature->GetMotionMaster()->MoveTargetedHome();
+            m_creature->GetMotionMaster()->MoveTargetedHome(true, true);
     }
 
     m_creature->SetLootRecipient(nullptr);
@@ -192,12 +203,9 @@ void FollowerAI::UpdateAI(const uint32 diff)
     UpdateFollowerAI(diff);
 }
 
-void FollowerAI::UpdateFollowerAI(const uint32 /*diff*/)
+void FollowerAI::UpdateFollowerAI(const uint32 diff)
 {
-    if (!m_creature->SelectHostileTarget() || !m_creature->GetVictim())
-        return;
-
-    DoMeleeAttackIfReady();
+    ScriptedAI::UpdateAI(diff);
 }
 
 void FollowerAI::MovementInform(uint32 motionType, uint32 pointId)

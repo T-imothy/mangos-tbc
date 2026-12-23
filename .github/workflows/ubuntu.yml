@@ -11,8 +11,6 @@ env:
   BUILD_TYPE: Release
   REPO_DIR : ${{github.workspace}}
   BUILD_DIR: ${{github.workspace}}/bin/builddir
-  BOOST_VERSION: "1.87.0"
-  BOOST_PLATFORM_VERSION: "22.04"
   SCCACHE_GHA_ENABLED: "true"
 
 jobs:
@@ -22,15 +20,16 @@ jobs:
       contents: read
 
     strategy:
+      fail-fast: false
       matrix:
        include:
-          - os: ubuntu-22.04
+          - os: ubuntu-24.04
             COMPILER_CC: gcc-12
             COMPILER_PP: g++-12
             USE_PCH: ON
             EXTRA_BUILD: ""
 
-          - os: ubuntu-22.04
+          - os: ubuntu-24.04
             COMPILER_CC: clang
             COMPILER_PP: clang++
             USE_PCH: ON
@@ -44,6 +43,7 @@ jobs:
 
       - name: Setup sccache
         uses: mozilla-actions/sccache-action@v0.0.11
+        continue-on-error: true
 
       - name: Create Build Environment
         run: |
@@ -53,41 +53,24 @@ jobs:
           echo "CXX=${{matrix.COMPILER_PP}}" >> $GITHUB_ENV
           cmake -E make_directory ${{ env.BUILD_DIR }}
 
-      - name: Install Boost
-        uses: MarkusJx/install-boost@v2.6.0
-        id: install-boost
-        with:
-          # REQUIRED: Specify the required boost version
-          # A list of supported versions can be found here:
-          # https://github.com/MarkusJx/prebuilt-boost/blob/main/versions-manifest.json
-          boost_version: ${{env.BOOST_VERSION}}
-          # OPTIONAL: Specify a platform version
-          platform_version: ${{env.BOOST_PLATFORM_VERSION}}
-          # OPTIONAL: Specify a toolset
-          toolset: ${{env.COMPILER_CC}}
-          # OPTIONAL: Specify an architecture
-          arch: x86
-          # NOTE: If a boost version matching all requirements cannot be found,
-          # this build step will fail
-
       - name: Configure
         env:
           USE_PCH: ${{ matrix.USE_PCH }}
           EXTRA_BUILD: ${{ matrix.EXTRA_BUILD }}
-          BOOST_ROOT: ${{ steps.install-boost.outputs.BOOST_ROOT }}
-        run: cmake -DBoost_ARCHITECTURE=-x64 -DPCH=${{env.USE_PCH}} -DCMAKE_INSTALL_PREFIX=/home/runner/work ${{env.EXTRA_BUILD}}-DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache -B ${{env.BUILD_DIR}} -S ${{env.REPO_DIR}}
+        run: |
+          LAUNCHER=""
+          if command -v sccache >/dev/null; then LAUNCHER="-DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache"; fi
+          cmake -DPCH=${{env.USE_PCH}} -DCMAKE_INSTALL_PREFIX=/home/runner/work ${{env.EXTRA_BUILD}}$LAUNCHER -B ${{env.BUILD_DIR}} -S ${{env.REPO_DIR}}
 
 
       - name: Build
-        env:
-          MAKEFLAGS: "-j8"
         run: |
-            cmake --build ${{env.BUILD_DIR}} --config ${{env.BUILD_TYPE}} --parallel
+            cmake --build ${{env.BUILD_DIR}} --config ${{env.BUILD_TYPE}} --parallel $(nproc)
             cmake --install ${{env.BUILD_DIR}}
 
       - name: sccache stats
         if: always()
-        run: sccache --show-stats
+        run: if command -v sccache >/dev/null; then sccache --show-stats; fi
 
   notify:
     name: Send Notification to Discord on Failure
