@@ -154,6 +154,25 @@ void CheckDbscript(WaypointNode& node, uint32 entry, uint32 point, std::set<uint
     movementScriptSet.erase(node.script_id);
 }
 
+// A group can choose the creature template at spawn time. Entry zero is
+// valid for that waypoint owner only when its candidate templates resolve.
+static bool HasRandomWaypointOwner(uint32 guid)
+{
+    auto const groups = sObjectMgr.GetSpawnGroupContainer();
+    if (!groups)
+        return false;
+
+    auto const it = groups->spawnGroupByGuidMap.find(std::make_pair(guid, uint32(TYPEID_UNIT)));
+    if (it == groups->spawnGroupByGuidMap.end() || !it->second || it->second->RandomEntries.empty())
+        return false;
+
+    for (auto const& candidate : it->second->RandomEntries)
+        if (!candidate.Entry || !ObjectMgr::GetCreatureTemplate(candidate.Entry))
+            return false;
+
+    return true;
+}
+
 void WaypointManager::Load()
 {
     uint32 total_paths = 0;
@@ -276,6 +295,9 @@ void WaypointManager::Load()
             for (uint32 itr : creatureNoMoveType)
             {
                 const CreatureData* cData = sObjectMgr.GetCreatureData(itr);
+                if (!cData->id && HasRandomWaypointOwner(itr))
+                    continue;
+
                 const CreatureInfo* cInfo = ObjectMgr::GetCreatureTemplate(cData->id);
 
                 if (!cInfo)
