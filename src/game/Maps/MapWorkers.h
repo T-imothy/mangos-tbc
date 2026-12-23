@@ -157,38 +157,6 @@ class GridCrawler : public Worker
 };
 
 
-class ObjectUpdateBuildWorker : public Worker
-{
-    public:
-        ObjectUpdateBuildWorker(std::vector<Object*>&& objects, UpdateDataMapType& updates,
-            MapUpdateTaskGroup& group, MapUpdater& updater) :
-            Worker(updater), m_objects(std::move(objects)), m_updates(updates), m_group(group)
-        {}
-
-        #ifdef MANTECH_DEV_DIAGNOSTICS
-        char const* DiagnosticName() const override { return "object update packets"; }
-#endif
-        void execute() override
-        {
-#ifdef MANTECH_DEV_DIAGNOSTICS
-            MANTECH_DIAG_CONTEXT(unsigned(m_diagContext>>32),unsigned(m_diagContext));
-#endif
-    MANTECH_DIAG_SCOPE(ObjectBuild,1,nullptr);
-            for (Object* object : m_objects)
-                object->BuildUpdateData(m_updates);
-
-            m_group.Done();
-            GetWorker().update_finished();
-        }
-
-    private:
-#ifdef MANTECH_DEV_DIAGNOSTICS
-        std::uint64_t m_diagContext=ManTech::Diag::Context;
-#endif
-        std::vector<Object*> m_objects;
-        UpdateDataMapType& m_updates;
-        MapUpdateTaskGroup& m_group;
-};
 
 #ifdef ENABLE_PLAYERBOTS
 class IdleBotAIUpdateWorker : public Worker

@@ -1172,11 +1172,11 @@ namespace cmangos_module
                         // Ensure both versions of druid mangle spell are properly relearned
                         if (talentInfo->RankID[rank] == 33917) 
                         {
-                            player->learnSpell(33876, false, true);         // Mangle (Cat) (Rank 1)
-                            player->learnSpell(33878, false, true);         // Mangle (Bear) (Rank 1)
+                            player->learnSpell(33876, false);         // Mangle (Cat) (Rank 1)
+                            player->learnSpell(33878, false);         // Mangle (Bear) (Rank 1)
                         }
 
-                        player->learnSpell(talentInfo->RankID[rank], false, true);
+                        player->learnSpell(talentInfo->RankID[rank], false);
                         spentTalents += (rank + 1);             // increment the spentTalents count
                     }
                 }

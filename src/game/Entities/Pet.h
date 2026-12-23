@@ -107,7 +107,8 @@ enum ActionFeedback
     FEEDBACK_NONE            = 0,
     FEEDBACK_PET_DEAD        = 1,
     FEEDBACK_NOTHING_TO_ATT  = 2,
-    FEEDBACK_CANT_ATT_TARGET = 3
+    FEEDBACK_CANT_ATT_TARGET = 3,
+    FEEDBACK_NO_PATH         = 4,
 };
 
 enum PetTalk
@@ -214,6 +215,7 @@ class Pet : public Creature
         void KillLoyaltyBonus(uint32 level);
         uint32 GetLoyaltyLevel() { return GetByteValue(UNIT_FIELD_BYTES_1, UNIT_BYTES_1_OFFSET_PET_LOYALTY); }
         void SetLoyaltyLevel(LoyaltyLevel level);
+        void IncreaseLoyaltyLevel();
         void GivePetXP(uint32 xp);
         void GivePetLevel(uint32 level);
         void SynchronizeLevelWithOwner();
@@ -244,7 +246,6 @@ class Pet : public Creature
         void LearnPetPassives();
         void CastPetAuras(bool current);
         void CastOwnerTalentAuras();
-        void CastPetAura(PetAura const* aura);
 
         void _LoadSpellCooldowns();
         void _SaveSpellCooldowns();

@@ -632,12 +632,13 @@ void MapManager::UnloadAll()
 
 void MapManager::InitMaxInstanceId()
 {
-    i_MaxInstanceId = 0;
+    // new ids start after the ids PackInstances gave to the stored instances, even the ones deleted since
+    i_MaxInstanceId = sMapPersistentStateMgr.GetFirstNewInstanceId() - 1;
 
     auto queryResult = CharacterDatabase.Query("SELECT MAX(id) FROM instance");
     if (queryResult)
     {
-        i_MaxInstanceId = queryResult->Fetch()[0].GetUInt32();
+        i_MaxInstanceId = std::max(i_MaxInstanceId.load(), queryResult->Fetch()[0].GetUInt32());
     }
 
 }
@@ -701,7 +702,7 @@ Map* MapManager::CreateInstance(uint32 id, Player* player)
         // the instance will be created for the first time
         NewInstanceId = GenerateInstanceId();
 
-        Difficulty diff = player->GetGroup() ? player->GetGroup()->GetDifficulty() : player->GetDifficulty();
+        Difficulty diff = player->GetEffectiveDifficulty();
         pNewMap = CreateDungeonMap(id, NewInstanceId, diff);
     }
 

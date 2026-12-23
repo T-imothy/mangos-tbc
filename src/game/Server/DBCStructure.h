@@ -96,7 +96,8 @@ struct BattlemasterListEntry
     uint32  minLevel;                                       // 10       m_minlevel
     uint32  maxLevel;                                       // 11       m_maxlevel
     uint32  maxplayersperteam;                              // 12
-    // 13-14 unused
+    uint32  levelsPerBracket;                               // 13       the client shows the level range of a bracket from it
+    // 14 unused
     char*       name[16];                                   // 15-30    m_name_lang
     // 31 string flags
     // 32 unused
@@ -978,7 +979,7 @@ struct SpellEntry
         uint32    EffectAmplitude[MAX_EFFECT_INDEX];        // 98-100   m_effectAuraPeriod
         float     EffectMultipleValue[MAX_EFFECT_INDEX];    // 101-103  m_effectAmplitude
         uint32    EffectChainTarget[MAX_EFFECT_INDEX];      // 104-106  m_effectChainTargets
-        uint32    EffectItemType[MAX_EFFECT_INDEX];         // 107-109  m_effectItemType
+        uint64    EffectItemType[MAX_EFFECT_INDEX];         // 107-109  m_effectItemType
         int32     EffectMiscValue[MAX_EFFECT_INDEX];        // 110-112  m_effectMiscValue
         int32     EffectMiscValueB[MAX_EFFECT_INDEX];       // 113-115  m_effectMiscValueB
         uint32    EffectTriggerSpell[MAX_EFFECT_INDEX];     // 116-118  m_effectTriggerSpell
@@ -1019,6 +1020,7 @@ struct SpellEntry
         // custom
         uint32    IsServerSide;                             // 219
         uint32    AttributesServerside;                     // 220
+        uint32    EffectMiscServerside[MAX_EFFECT_INDEX];   // 221-223 SpellEffectBasePointsAffect
 
         // helpers
         int32 CalculateSimpleValue(SpellEffectIndex eff) const { return EffectBasePoints[eff] + int32(EffectBaseDice[eff]); }

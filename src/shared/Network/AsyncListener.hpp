@@ -23,7 +23,11 @@
 #include <boost/asio.hpp>
 #include <boost/bind/bind.hpp>
 #include "AsyncSocket.hpp"
+#include "Log/Log.h"
 #include <boost/bind/placeholders.hpp>
+
+#include <memory>
+#include <string>
 
 using namespace boost::placeholders;
 
@@ -55,8 +59,21 @@ namespace MaNGOS
                 m_acceptor.set_option(boost::asio::socket_base::reuse_address(true));
                 m_acceptor.bind(endpoint);
                 m_acceptor.listen(backlog);
-                startAccept();
             }
+            // nullptr, with the reason in the error log, when the address cannot be listened on (port in use, wrong address...)
+            static std::unique_ptr<AsyncListener> Create(boost::asio::io_context& io_context, std::string const& bindIp, unsigned short port, int backlog = boost::asio::socket_base::max_listen_connections)
+            {
+                try
+                {
+                    return std::make_unique<AsyncListener>(io_context, bindIp, port, backlog);
+                }
+                catch (boost::system::system_error const& e)
+                {
+                    sLog.outError("Cannot listen on %s:%u: %s", bindIp.c_str(), port, e.code().message().c_str());
+                    return nullptr;
+                }
+            }
+            void Start() { startAccept(); }
             void HandleAccept(std::shared_ptr<SocketType> connection, const boost::system::error_code& err)
             {
                 if (!err)

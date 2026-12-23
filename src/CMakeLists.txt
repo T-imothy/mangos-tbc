@@ -29,7 +29,7 @@ if(BUILD_PLAYERBOTS)
     PlayerBots
     SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/modules/PlayerBots"
     GIT_REPOSITORY "https://github.com/T-imothy/playerbots.git"
-        GIT_TAG "012b2fe034fe752bf511d85cbae2e7f941621e7f" # Reviewed WSG/AB/AV parity; inherited dungeon fixes retained
+        GIT_TAG "48e85221be44b4997675b1eff3863ec7f23b2d9b" # ManTech expansion release
   )
 
   FetchContent_GetProperties(PlayerBots)

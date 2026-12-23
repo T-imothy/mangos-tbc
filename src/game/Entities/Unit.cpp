@@ -245,7 +245,7 @@ void MovementInfo::Read(ByteBuffer& data)
         data >> t_time;
     }
 
-    if (HasMovementFlag(MovementFlags(MOVEFLAG_SWIMMING | MOVEFLAG_FLYING2)))
+    if (HasMovementFlag(MovementFlags(MOVEFLAG_SWIMMING | MOVEFLAG_FLYING)))
     {
         data >> s_pitch;
     }
@@ -293,7 +293,7 @@ void MovementInfo::Write(ByteBuffer& data) const
         data << t_time;
     }
 
-    if (HasMovementFlag(MovementFlags(MOVEFLAG_SWIMMING | MOVEFLAG_FLYING2)))
+    if (HasMovementFlag(MovementFlags(MOVEFLAG_SWIMMING | MOVEFLAG_FLYING)))
     {
         data << s_pitch;
     }
@@ -433,6 +433,7 @@ Unit::Unit() :
 
     m_isCreatureLinkingTrigger = false;
     m_isSpawningLinked = false;
+    m_exitingCombat = false;
 
     m_canEnterCombat = true;
 
@@ -618,6 +619,8 @@ void Unit::TriggerEvadeEvents()
     if (IsCreature() && static_cast<Creature*>(this)->GetCreatureGroup())
         static_cast<Creature*>(this)->GetCreatureGroup()->TriggerLinkingEvent(CREATURE_GROUP_EVENT_EVADE, this);
 
+    // HandleExitCombat tells the controlled units itself after the evade
+    if (!m_exitingCombat)
     CallForAllControlledUnits([](Unit* unit) { unit->HandleExitCombat(false); }, CONTROLLED_PET | CONTROLLED_GUARDIANS | CONTROLLED_CHARM | CONTROLLED_TOTEMS);
 }
 
@@ -666,14 +669,6 @@ void Unit::EvadeTimerExpired()
     getThreatManager().SetTargetSuppressed(GetVictim());
 }
 
-enum SwingErrors
-{
-    SWING_ERROR_NOT_IN_RANGE,
-    SWING_ERROR_TARGET_NOT_ALIVE,
-    SWING_ERROR_BAD_FACING,
-    SWING_ERROR_CANT_ATTACK_TARGET,
-};
-
 bool Unit::UpdateMeleeAttackingState()
 {
     Unit* victim = GetVictim();
@@ -683,6 +678,11 @@ bool Unit::UpdateMeleeAttackingState()
     if (GetTypeId() != TYPEID_PLAYER && (!static_cast<Creature*>(this)->CanInitiateAttack()))
         return false;
 
+    // a creature draws its sheathed weapon when it fights in melee
+    // a caster holding its range keeps it sheathed until its victim is within melee reach
+    if (IsCreature() && GetSheath() == SHEATH_STATE_UNARMED && !(AI() && AI()->GetCurrentRangedMode() && !CanReachWithMeleeAttack(victim)))
+        SetSheath(SHEATH_STATE_MELEE);
+
     if (m_extraAttacks)
     {
         DoExtraAttacks(victim);
@@ -691,7 +691,7 @@ bool Unit::UpdateMeleeAttackingState()
     if (!isAttackReady(BASE_ATTACK) && !(isAttackReady(OFF_ATTACK) && hasOffhandWeaponForAttack()))
         return false;
 
-    uint8 swingError = 0;
+    uint8 swingError = SWING_ERROR_NONE;
     if (!CanReachWithMeleeAttack(victim))
         swingError = SWING_ERROR_NOT_IN_RANGE;
     else if (!HasInArc(victim, 2 * M_PI_F / 3))
@@ -727,7 +727,10 @@ bool Unit::UpdateMeleeAttackingState()
 
     if (swingError)
     {
+        // delaying a weapon that is not ready would make it ready sooner
+        if (isAttackReady(BASE_ATTACK))
         setAttackTimer(BASE_ATTACK, 100);
+        if (hasOffhandWeaponForAttack() && isAttackReady(OFF_ATTACK))
         setAttackTimer(OFF_ATTACK, 100);
     }
 
@@ -763,13 +766,8 @@ void Unit::SendHeartBeat()
     SendMessageToSet(data, true);
 }
 
-void Unit::SendMoveRoot(bool state, bool broadcastOnly)
+void Unit::SetMoveRootFlags(bool state)
 {
-    const Player* client = GetClientControlling();
-
-    // Apply flags in-place when unit currently is not controlled by a player
-    if (!client && !broadcastOnly)
-    {
         if (state)
         {
             m_movementInfo.RemoveMovementFlag(movementFlagsMask);
@@ -779,7 +777,15 @@ void Unit::SendMoveRoot(bool state, bool broadcastOnly)
             m_movementInfo.RemoveMovementFlag(MOVEFLAG_ROOT);
 
         m_movementInfo.stime = World::GetCurrentMSTime(); // mark latest root change
-    }
+}
+
+void Unit::SendMoveRoot(bool state, bool broadcastOnly)
+{
+    const Player* client = GetClientControlling();
+
+    // Apply flags in-place when unit currently is not controlled by a player
+    if (!client && !broadcastOnly)
+        SetMoveRootFlags(state);
 
     if (!IsInWorld())
         return;
@@ -1454,13 +1460,6 @@ void Unit::JustKilledCreature(Unit* killer, Creature* victim, Player* responsibl
 {
     victim->m_deathState = DEAD; // so that IsAlive, IsDead return expected results in the called hooks of JustKilledCreature
     // must be used only shortly before SetDeathState(JUST_DIED) and only for Creatures or Pets
-
-    // some critters required for quests (need normal entry instead possible heroic in any cases)
-    if (killer && victim->GetCreatureType() == CREATURE_TYPE_CRITTER && killer->GetTypeId() == TYPEID_PLAYER)
-    {
-        if (CreatureInfo const* normalInfo = ObjectMgr::GetCreatureTemplate(victim->GetEntry()))
-            static_cast<Player*>(killer)->KilledMonster(normalInfo, victim);
-    }
 
     // Interrupt channeling spell when a Possessed Summoned is killed
     SpellEntry const* spellInfo = sSpellTemplate.LookupEntry<SpellEntry>(victim->GetUInt32Value(UNIT_CREATED_BY_SPELL));
@@ -2979,20 +2978,25 @@ float Unit::CalculateDamage(WeaponAttackType attType, bool normalized, uint8 ind
     return frand(min_damage, max_damage);
 }
 
-float Unit::CalculateLevelPenalty(SpellEntry const* spellProto) const
+float Unit::CalculateLevelPenalty(SpellEntry const* spellProto, SpellEffectIndex effIdx) const
 {
     uint32 spellLevel = spellProto->spellLevel;
     uint32 maxSpellLevel = spellProto->maxLevel;
     if (spellLevel <= 0 || spellLevel >= maxSpellLevel) // spells which have lower max level are not subject to this
         return 1.0f;
 
+    float LvlFactor = (float(maxSpellLevel) + 6.0f) / float(GetLevel());
+    if (LvlFactor > 1.0f)
+        LvlFactor = 1.0f;
+
+    // table coefficients already include the penalty of spells below level 20
+    if (effIdx < MAX_EFFECT_INDEX && spellProto->effectBonusCoefficient[effIdx] > 0)
+        return LvlFactor;
+
     float LvlPenalty = 0.0f;
 
     if (spellLevel < 20)
         LvlPenalty = (20.0f - spellLevel) * 3.75f;
-    float LvlFactor = (float(maxSpellLevel) + 6.0f) / float(GetLevel());
-    if (LvlFactor > 1.0f)
-        LvlFactor = 1.0f;
 
     return (100.0f - LvlPenalty) * LvlFactor / 100.0f;
 }
@@ -3007,14 +3011,17 @@ void Unit::SendMeleeAttackStart(const Unit& victim) const
     DETAIL_FILTER_LOG(LOG_FILTER_COMBAT, "WORLD: Sent SMSG_ATTACKSTART");
 }
 
-void Unit::SendMeleeAttackStop(const Unit& victim) const
+void Unit::SendMeleeAttackStop(Unit const* victim) const
 {
     WorldPacket data(SMSG_ATTACKSTOP, (4 + 16));            // we guess size
     data << GetPackGUID();
-    data << victim.GetPackGUID();
-    data << uint32(IsDead() ? 1 : 0);
+    if (victim)
+        data << victim->GetPackGUID();
+    else
+        data << PackedGuid();
+    data << uint32(victim && IsDead() ? 1 : 0);             // the client uses it only with a victim
     SendMessageToSet(data, true);
-    DETAIL_FILTER_LOG(LOG_FILTER_COMBAT, "%s stopped attacking %s", GetGuidStr().c_str(), victim.GetGuidStr().c_str());
+    DETAIL_FILTER_LOG(LOG_FILTER_COMBAT, "%s stopped attacking %s", GetGuidStr().c_str(), victim ? victim->GetGuidStr().c_str() : "nothing");
 }
 
 SpellMissInfo Unit::MeleeSpellHitResult(Unit* pVictim, SpellEntry const* spellInfo, uint32* heartbeatResistChance/* = nullptr*/)
@@ -6218,6 +6225,20 @@ void Unit::AddWildGameObject(GameObject* gameObj)
     }
 }
 
+void Unit::AddLinkedTrap(GameObject* linkedTrap)
+{
+    // Remove outdated linked traps
+    for (GuidSet::iterator itr = m_linkedTraps.begin(); itr != m_linkedTraps.end();)
+    {
+        if (GetMap()->GetGameObject(*itr))
+            ++itr;
+        else
+            m_linkedTraps.erase(itr++);
+    }
+
+    m_linkedTraps.insert(linkedTrap->GetObjectGuid());
+}
+
 void Unit::RemoveGameObject(GameObject* gameObj, bool del, bool removeAura)
 {
     MANGOS_ASSERT(gameObj && gameObj->GetOwnerGuid() == GetObjectGuid());
@@ -6285,6 +6306,11 @@ void Unit::RemoveAllGameObjects()
     // Wild summons have independent lifetimes and only lose tracking here.
     RemoveGameObject(uint32(0), true);
     m_wildGameObjs.clear();
+    m_linkedTraps.clear();
+
+    // the slots name objects of this map, other maps give the same guids to other objects
+    for (ObjectGuid& guid : m_ObjectSlotGuid)
+        guid.Clear();
 }
 
 void Unit::AddCreature(uint32 spellId, Creature* creature)
@@ -6639,12 +6665,8 @@ void Unit::SetPowerType(Powers new_powertype)
         if (((Player*)this)->GetGroup())
             ((Player*)this)->SetGroupUpdateFlag(GROUP_UPDATE_FLAG_POWER_TYPE);
     }
-    else if (HasCharmer())
-    {
-        Unit* charmer = GetCharmer();
-        if (charmer && (charmer->GetTypeId() == TYPEID_PLAYER) && ((Player*)charmer)->GetGroup())
-            ((Player*)charmer)->SetGroupUpdateFlag(GROUP_UPDATE_FLAG_PET_POWER_TYPE);
-    }
+    else if (Player* master = GetGroupUpdatePetMaster())
+        master->SetGroupUpdateFlag(GROUP_UPDATE_FLAG_PET_POWER_TYPE);
 
     // special cases for power type switching (druid and pets only)
     if (GetTypeId() == TYPEID_PLAYER || (GetTypeId() == TYPEID_UNIT && ((Creature*)this)->IsPet()))
@@ -6741,6 +6763,10 @@ bool Unit::Attack(Unit* victim, bool meleeAttack)
         if (victim->GetCombatManager().IsInEvadeMode())
             return false;
     }
+
+    // a unit driven by its AI for a player does not attack what that player cannot see
+    if (!CanControllingPlayerSee(victim))
+        return false;
 
     // remove SPELL_AURA_MOD_UNATTACKABLE at attack (in case non-interruptible spells stun aura applied also that not let attack)
     if (HasAuraType(SPELL_AURA_MOD_UNATTACKABLE))
@@ -6863,7 +6889,7 @@ void Unit::MeleeAttackStop(Unit* victim)
         clearUnitState(UNIT_STAT_MELEE_ATTACKING);
         InterruptSpell(CURRENT_MELEE_SPELL);
         if (victim)
-            SendMeleeAttackStop(*victim);
+            SendMeleeAttackStop(victim);
     }
 }
 
@@ -7238,6 +7264,16 @@ Unit* Unit::_GetUnit(ObjectGuid guid) const
     return nullptr;
 }
 
+Unit* Unit::_GetPvPSummon(ObjectGuid guid) const
+{
+    if (!IsInWorld())
+        return nullptr;
+
+    // only a summon on this map that this unit still owns
+    Creature* summon = GetMap()->GetAnyTypeCreature(guid);
+    return summon && summon->GetOwnerGuid() == GetObjectGuid() ? summon : nullptr;
+}
+
 Pet* Unit::GetPet() const
 {
     if (ObjectGuid pet_guid = GetPetGuid())
@@ -7527,7 +7563,7 @@ int32 Unit::SpellBonusWithCoeffs(SpellEntry const* spellInfo, SpellEffectIndex e
 
     if (benefit)
     {
-        float LvlPenalty = CalculateLevelPenalty(spellInfo);
+        float LvlPenalty = CalculateLevelPenalty(spellInfo, effectIndex);
 
         // Spellmod SpellDamage
         if (coeff) // If something has 0 coeff to begin with, do not add spellmod
@@ -8572,6 +8608,9 @@ void Unit::HandleExitCombat(bool customLeash, bool pvpCombat)
     if (customLeash && AI())
         AI()->OnLeash();
 
+    const bool exitingCombat = m_exitingCombat;
+    m_exitingCombat = true;
+
     if (AI() && !GetClientControlling())
     {
         // guardians despawn on evade if their owner already despawned
@@ -8582,6 +8621,8 @@ void Unit::HandleExitCombat(bool customLeash, bool pvpCombat)
     }
     else
         CombatStop(false, !pvpCombat);
+
+    m_exitingCombat = exitingCombat;
 
     CallForAllControlledUnits([customLeash, pvpCombat](Unit* unit) { unit->HandleExitCombat(customLeash, pvpCombat); }, CONTROLLED_PET | CONTROLLED_GUARDIANS | CONTROLLED_CHARM | CONTROLLED_TOTEMS);
 }
@@ -8830,6 +8871,19 @@ bool Unit::IsVisibleForOrDetect(Unit const* u, WorldObject const* viewPoint, boo
     return IsWithinLOS(x, y, z + viewPoint->GetCollisionHeight());
 }
 
+bool Unit::CanControllingPlayerSee(Unit const* target) const
+{
+    // players and the units their client drives are left to that client
+    if (GetTypeId() == TYPEID_PLAYER || IsClientControlled())
+        return true;
+
+    Player const* controller = GetControllingPlayer();
+    if (!controller)
+        return true;
+
+    return target->IsVisibleForOrDetect(controller, controller, false, false, false);
+}
+
 void Unit::UpdateVisibilityAndView()
 {
     static const AuraType auratypes[] = {SPELL_AURA_BIND_SIGHT, SPELL_AURA_FAR_SIGHT, SPELL_AURA_NONE};
@@ -9051,39 +9105,84 @@ struct SetSpeedRateHelper
     bool forced;
 };
 
+void Unit::ApplySpeedRate(UnitMoveType mtype, float rate)
+{
+    m_speed_rate[mtype] = rate;
+    propagateSpeedChange();
+}
+
 void Unit::SetSpeedRate(UnitMoveType mtype, float rate, bool forced)
 {
     rate = std::max(rate, 0.01f);
 
-    // Update speed only on change
-    if (m_speed_rate[mtype] != rate)
+    // out of the world, the speed goes to the client with the unit and an order is never acked: apply it at once
+    Player* player = (IsInWorld() && IsClientControlled()) ? const_cast<Player*>(GetControllingPlayer()) : nullptr;
+    // a session without a client, such as a bot, acks no order: the speed is applied at once, the order only tells the session
+    bool const acked = player && player->GetSession()->HasClient();
+    // the client takes each ordered speed at the ack of its order, in order: a new speed is compared with the last one
+    // ordered for this unit, and while such an order waits for its ack, any change is ordered after it
+    bool orderPending = false;
+    float lastRate = m_speed_rate[mtype];
+    if (acked)
     {
-        m_speed_rate[mtype] = rate;
-        propagateSpeedChange();
+        auto const& speedChanges = player->m_forcedSpeedChanges[mtype];
+        auto const itr = std::find_if(speedChanges.rbegin(), speedChanges.rend(), [guid = GetObjectGuid()](ForcedSpeedChange const& i) -> bool
+        {
+            return i.guid == guid;
+        });
+        if (itr != speedChanges.rend())
+        {
+            orderPending = true;
+            lastRate = itr->rate;
+        }
+    }
+    else if (player)
+    {
+        // the orders sent before the client left are never acked: the requested speed replaces them
+        auto& speedChanges = player->m_forcedSpeedChanges[mtype];
+        speedChanges.erase(std::remove_if(speedChanges.begin(), speedChanges.end(), [guid = GetObjectGuid()](ForcedSpeedChange const& i) -> bool
+        {
+            return i.guid == guid;
+        }), speedChanges.end());
+    }
 
+    // Update speed only on change
+    if (lastRate != rate)
+    {
         const SpeedOpcodePair& speedOpcodes = SetSpeed2Opc_table[mtype];
 
-        if (forced && IsClientControlled())
+        if (player && (forced || orderPending))
         {
-            Player* player = const_cast<Player*>(GetControllingPlayer());
             auto const counter = player->GetSession()->GetOrderCounter();
 
             // register forced speed changes for WorldSession::HandleForceSpeedChangeAck
             // and do it only for real sent packets and use run for run/mounted as client expected
-            ++player->m_forced_speed_changes[mtype];
+            if (acked)
+            {
+                ForcedSpeedChange speedChange; // speed is only applied once ack arrives
+                speedChange.guid = GetObjectGuid();
+                speedChange.counter = counter;
+                speedChange.moveType = mtype;
+                speedChange.rate = rate;
+                player->m_forcedSpeedChanges[mtype].emplace_back(speedChange);
+            }
+            else
+                ApplySpeedRate(mtype, rate);
 
             WorldPacket data(speedOpcodes[0], 18);
             data << GetPackGUID();
             data << counter;
             if (mtype == MOVE_RUN)
                 data << uint8(0); // new 2.1.0 - update tracking run speed
-            data << GetSpeed(mtype);
+            data << baseMoveSpeed[mtype] * rate; // custom computation because it is not applied yet
             player->GetSession()->SendPacket(data);
             player->GetSession()->GetAnticheat()->OrderSent(data.GetOpcode(), counter);
             player->GetSession()->IncrementOrderCounter();
         }
         else
         {
+            ApplySpeedRate(mtype, rate);
+
             WorldPacket data(speedOpcodes[1], 12);
             data << GetPackGUID();
             data << float(GetSpeed(mtype));
@@ -9117,6 +9216,8 @@ void Unit::SetDeathState(DeathState s)
         // remove aurastates allowing special moves
         ClearAllReactives();
         ClearDiminishings();
+
+        DespawnSummonsOnDeath();
     }
     else if (s == JUST_ALIVED)
     {
@@ -9524,6 +9625,9 @@ bool Unit::isInvisibleForAlive() const
 {
     if (m_AuraFlags & UNIT_AURAFLAG_ALIVE_INVISIBLE)
         return true;
+    // a ghost is only seen by the dead
+    if (HasAuraType(SPELL_AURA_GHOST))
+        return true;
     // TODO: maybe spiritservices also have just an aura
     return isSpiritService();
 }
@@ -9844,12 +9948,8 @@ void Unit::SetHealth(uint32 val)
         if (((Player*)this)->GetGroup())
             ((Player*)this)->SetGroupUpdateFlag(GROUP_UPDATE_FLAG_CUR_HP);
     }
-    else if (HasCharmer())
-    {
-        Unit* charmer = GetCharmer();
-        if (charmer && (charmer->GetTypeId() == TYPEID_PLAYER) && ((Player*)charmer)->GetGroup())
-            ((Player*)charmer)->SetGroupUpdateFlag(GROUP_UPDATE_FLAG_PET_CUR_HP);
-    }
+    else if (Player* master = GetGroupUpdatePetMaster())
+        master->SetGroupUpdateFlag(GROUP_UPDATE_FLAG_PET_CUR_HP);
 }
 
 void Unit::SetMaxHealth(uint32 val)
@@ -9863,12 +9963,8 @@ void Unit::SetMaxHealth(uint32 val)
         if (((Player*)this)->GetGroup())
             ((Player*)this)->SetGroupUpdateFlag(GROUP_UPDATE_FLAG_MAX_HP);
     }
-    else if (HasCharmer())
-    {
-        Unit* charmer = GetCharmer();
-        if (charmer && (charmer->GetTypeId() == TYPEID_PLAYER) && ((Player*)charmer)->GetGroup())
-            ((Player*)charmer)->SetGroupUpdateFlag(GROUP_UPDATE_FLAG_PET_MAX_HP);
-    }
+    else if (Player* master = GetGroupUpdatePetMaster())
+        master->SetGroupUpdateFlag(GROUP_UPDATE_FLAG_PET_MAX_HP);
 
     if (val < health)
         SetHealth(val);
@@ -9897,12 +9993,8 @@ void Unit::SetPower(Powers power, uint32 val)
         if (((Player*)this)->GetGroup())
             ((Player*)this)->SetGroupUpdateFlag(GROUP_UPDATE_FLAG_CUR_POWER);
     }
-    else if (HasCharmer())
-    {
-        Unit* charmer = GetCharmer();
-        if (charmer && (charmer->GetTypeId() == TYPEID_PLAYER) && ((Player*)charmer)->GetGroup())
-            ((Player*)charmer)->SetGroupUpdateFlag(GROUP_UPDATE_FLAG_PET_CUR_POWER);
-    }
+    else if (Player* master = GetGroupUpdatePetMaster())
+        master->SetGroupUpdateFlag(GROUP_UPDATE_FLAG_PET_CUR_POWER);
 
     if (GetTypeId() == TYPEID_UNIT && ((Creature*)this)->IsPet())
     {
@@ -9924,12 +10016,8 @@ void Unit::SetMaxPower(Powers power, uint32 val)
         if (((Player*)this)->GetGroup())
             ((Player*)this)->SetGroupUpdateFlag(GROUP_UPDATE_FLAG_MAX_POWER);
     }
-    else if (HasCharmer())
-    {
-        Unit* charmer = GetCharmer();
-        if (charmer && (charmer->GetTypeId() == TYPEID_PLAYER) && ((Player*)charmer)->GetGroup())
-            ((Player*)charmer)->SetGroupUpdateFlag(GROUP_UPDATE_FLAG_PET_MAX_POWER);
-    }
+    else if (Player* master = GetGroupUpdatePetMaster())
+        master->SetGroupUpdateFlag(GROUP_UPDATE_FLAG_PET_MAX_POWER);
 
     if (val < cur_power)
         SetPower(power, val);
@@ -9945,12 +10033,8 @@ void Unit::ApplyPowerMod(Powers power, uint32 val, bool apply)
         if (((Player*)this)->GetGroup())
             ((Player*)this)->SetGroupUpdateFlag(GROUP_UPDATE_FLAG_CUR_POWER);
     }
-    else if (HasCharmer())
-    {
-        Unit* charmer = GetCharmer();
-        if (charmer && (charmer->GetTypeId() == TYPEID_PLAYER) && ((Player*)charmer)->GetGroup())
-            ((Player*)charmer)->SetGroupUpdateFlag(GROUP_UPDATE_FLAG_PET_CUR_POWER);
-    }
+    else if (Player* master = GetGroupUpdatePetMaster())
+        master->SetGroupUpdateFlag(GROUP_UPDATE_FLAG_PET_CUR_POWER);
 }
 
 void Unit::ApplyMaxPowerMod(Powers power, uint32 val, bool apply)
@@ -9963,12 +10047,8 @@ void Unit::ApplyMaxPowerMod(Powers power, uint32 val, bool apply)
         if (((Player*)this)->GetGroup())
             ((Player*)this)->SetGroupUpdateFlag(GROUP_UPDATE_FLAG_MAX_POWER);
     }
-    else if (HasCharmer())
-    {
-        Unit* charmer = GetCharmer();
-        if (charmer && (charmer->GetTypeId() == TYPEID_PLAYER) && ((Player*)charmer)->GetGroup())
-            ((Player*)charmer)->SetGroupUpdateFlag(GROUP_UPDATE_FLAG_PET_MAX_POWER);
-    }
+    else if (Player* master = GetGroupUpdatePetMaster())
+        master->SetGroupUpdateFlag(GROUP_UPDATE_FLAG_PET_MAX_POWER);
 }
 
 void Unit::ApplyAuraProcTriggerDamage(Aura* aura, bool apply)
@@ -10020,6 +10100,8 @@ void Unit::RemoveFromWorld()
             pet->Unsummon(PET_SAVE_AS_DELETED, this);
         }
         RemoveMiniPet();
+        m_pvpSummons.clear();                               // the summons stay on this map
+        m_summonsForOnDeathDespawn.clear();
         RemoveAllGameObjects();
         RemoveAllDynObjects();
         GetViewPoint().Event_RemovedFromWorld();
@@ -10057,8 +10139,8 @@ CharmInfo* Unit::InitCharmInfo(Unit* charm)
 CharmInfo::CharmInfo(Unit* unit) :
     m_unit(unit), m_ai(nullptr), m_combatData(nullptr),
     m_CommandState(COMMAND_FOLLOW),
-    m_petnumber(0), m_petLastAttackCommandTime(0), m_opener(0), m_openerMinRange(0),
-    m_openerMaxRange(0), m_unitFieldFlags(0), m_unitFieldBytes2_1(0), m_retreating(false), m_stayPosSet(false),
+    m_petnumber(0), m_petLastAttackCommandTime(0),
+    m_unitFieldFlags(0), m_unitFieldBytes2_1(0), m_retreating(false), m_stayPosSet(false),
     m_stayPosX(0), m_stayPosY(0), m_stayPosZ(0),
     m_stayPosO(0), m_walk(true), m_deleted(false)
 {
@@ -10095,6 +10177,9 @@ void CharmInfo::SetCharmState(UnitAI* ai, bool withNewThreatList /*= true*/)
 
 void CharmInfo::ResetCharmState()
 {
+    // an order ends with the control that gave it
+    SetSpellOpener();
+
     // Restore specific pre-charm flags
     // Restore entire bytes2_1
     m_unit->SetByteValue(UNIT_FIELD_BYTES_2, UNIT_BYTES_2_OFFSET_DEBUFF_LIMIT, m_unitFieldBytes2_1);
@@ -10345,6 +10430,28 @@ void CharmInfo::SetPetNumber(uint32 petnumber, bool statwindow)
         m_unit->SetUInt32Value(UNIT_FIELD_PETNUMBER, 0);
 }
 
+void CharmInfo::SetSpellOpener(Spell* opener /*= nullptr*/, ObjectGuid target /*= ObjectGuid()*/)
+{
+    m_opener.reset(opener);
+    m_openerTarget = target;
+}
+
+SpellCastResult CharmInfo::CheckOrderedSpell(Spell* spell, Unit* target) const
+{
+    spell->m_targets.setUnitTarget(target);
+    SpellCastResult result = spell->CheckRange(true);
+    // a spell cast on the next melee swing goes off when the swing reaches the target
+    if (result == SPELL_CAST_OK && IsNextMeleeSwingSpell(spell->m_spellInfo) && !m_unit->CanReachWithMeleeAttack(target))
+        result = SPELL_FAILED_OUT_OF_RANGE;
+    // CheckCast tests cooldowns before range, and a unit on its way to the target may be on global cooldown
+    if (result == SPELL_CAST_OK)
+        result = spell->CheckCast(true);
+    // the spell keeps no pointer to another object after its checks
+    spell->m_targets = SpellCastTargets();
+    spell->SetEventTarget(nullptr);
+    return result;
+}
+
 void CharmInfo::SetCommandState(CommandStates st)
 {
     m_CommandState = st;
@@ -10536,6 +10643,16 @@ void Unit::InterruptMoving(bool forceSendStop /*=false*/)
     }
 
     StopMoving(forceSendStop || isMoving);
+}
+
+void Unit::ApplyClientStop()
+{
+    uint32 stoppedFlags = MOVEFLAG_MASK_XY | MOVEFLAG_TURN_LEFT | MOVEFLAG_TURN_RIGHT | MOVEFLAG_PITCH_UP | MOVEFLAG_PITCH_DOWN |
+        MOVEFLAG_FALLING | MOVEFLAG_FALLINGFAR;
+    if (!movespline->Finalized())
+        stoppedFlags &= ~uint32(MOVEFLAG_FORWARD);
+
+    m_movementInfo.RemoveMovementFlag(MovementFlags(stoppedFlags));
 }
 
 bool Unit::SetConfused(bool apply, ObjectGuid casterGuid, uint32 spellID)
@@ -10797,12 +10914,8 @@ void Unit::SetDisplayId(uint32 modelId)
 
     UpdateModelData();
 
-    if (HasCharmer())
-    {
-        Unit* charmer = GetCharmer();
-        if (charmer && (charmer->GetTypeId() == TYPEID_PLAYER) && ((Player*)charmer)->GetGroup())
-            ((Player*)charmer)->SetGroupUpdateFlag(GROUP_UPDATE_FLAG_PET_MODEL_ID);
-    }
+    if (Player* master = GetGroupUpdatePetMaster())
+        master->SetGroupUpdateFlag(GROUP_UPDATE_FLAG_PET_MODEL_ID);
 }
 
 void Unit::RestoreDisplayId()
@@ -11109,15 +11222,28 @@ void Unit::UpdateAuraForGroup(uint8 slot)
             player->SetAuraUpdateMask(slot);
         }
     }
-    else if (HasCharmer())
+    else if (Player* master = GetGroupUpdatePetMaster())
     {
-        Unit* charmer = GetCharmer();
-        if (charmer && (charmer->GetTypeId() == TYPEID_PLAYER) && ((Player*)charmer)->GetGroup())
-        {
-            ((Player*)charmer)->SetGroupUpdateFlag(GROUP_UPDATE_FLAG_PET_AURAS);
+        master->SetGroupUpdateFlag(GROUP_UPDATE_FLAG_PET_AURAS);
             SetAuraUpdateMask(slot);
         }
-    }
+}
+
+Player* Unit::GetGroupUpdatePetMaster() const
+{
+    // Only a charm or a pet can stand in the pet fields of its master's group member stats
+    if (!HasCharmer() && !(IsCreature() && static_cast<Creature const*>(this)->IsPet()))
+        return nullptr;
+
+    Unit* master = GetMaster();
+    if (!master || !master->IsPlayer())
+        return nullptr;
+
+    Player* player = static_cast<Player*>(master);
+    if (!player->GetGroup() || player->GetGroupUpdatePet() != this)
+        return nullptr;
+
+    return player;
 }
 
 float Unit::GetAPMultiplier(WeaponAttackType attType, bool normalized)
@@ -11158,15 +11284,34 @@ Aura* Unit::GetDummyAura(uint32 spell_id) const
 void Unit::AddPetAura(PetAura const* petSpell)
 {
     m_petAuras.insert(petSpell);
-    if (Pet* pet = GetPet())
+    if (Unit* pet = GetPetAuraTarget())
         pet->CastPetAura(petSpell);
 }
 
 void Unit::RemovePetAura(PetAura const* petSpell)
 {
     m_petAuras.erase(petSpell);
-    if (Pet* pet = GetPet())
+    if (Unit* pet = GetPetAuraTarget())
         pet->RemoveAurasDueToSpell(petSpell->GetAura(pet->GetEntry()));
+}
+
+void Unit::CastPetAura(PetAura const* aura)
+{
+    uint32 auraId = aura->GetAura(GetEntry());
+    if (!auraId)
+        return;
+
+    CastSpell(nullptr, auraId, TRIGGERED_OLD_TRIGGERED);
+}
+
+// The pet, else the unit charmed in its place (an enslaved demon), but never a possessed unit
+Unit* Unit::GetPetAuraTarget() const
+{
+    if (Pet* pet = GetPet())
+        return pet;
+
+    Unit* charm = GetCharm();
+    return charm && !charm->hasUnitState(UNIT_STAT_POSSESSED) ? charm : nullptr;
 }
 
 void Unit::RemoveAurasAtMechanicImmunity(uint32 mechMask, uint32 exceptSpellId, bool non_positive /*= false*/)
@@ -11328,7 +11473,7 @@ void Unit::SetPvP(bool state)
         if (GetTypeId() == TYPEID_PLAYER && static_cast<Player*>(this)->GetGroup())
             static_cast<Player*>(this)->SetGroupUpdateFlag(GROUP_UPDATE_FLAG_STATUS);
 
-        CallForAllControlledUnits(SetPvPHelper(state), CONTROLLED_PET | CONTROLLED_TOTEMS | CONTROLLED_GUARDIANS | CONTROLLED_CHARM);
+        CallForAllControlledUnits(SetPvPHelper(state), CONTROLLED_PET | CONTROLLED_TOTEMS | CONTROLLED_GUARDIANS | CONTROLLED_CHARM | CONTROLLED_PVP_SUMMONS);
     }
 }
 
@@ -11606,13 +11751,14 @@ class UnitVisitObjectsInRangeNotifyEvent : public BasicEvent
                 MaNGOS::CreatureVisitObjectsNotifier notify(creature);
                 Cell::VisitAllObjects(&m_owner, notify, radius);
             }
-            m_owner.FinalizeAINotifyEvent();
+            // a visit forced while this one runs stays scheduled
+            m_owner.FinalizeAINotifyEvent(this);
             return true;
         }
 
         void Abort(uint64) override
         {
-            m_owner.FinalizeAINotifyEvent();
+            m_owner.FinalizeAINotifyEvent(this);
         }
 
     private:
@@ -11666,6 +11812,10 @@ void Unit::UpdateSplineMovement(uint32 t_diff)
     {
         POSITION_UPDATE_DELAY = 400,
     };
+
+    // a position set in place reaches the map here, outside of any grid visit
+    if (m_needsMapRelocation)
+        RelocateOnMap(GetPosition());
 
     if (movespline->Finalized())
         return;
@@ -11742,8 +11892,16 @@ void Unit::UpdateSplinePosition(bool relocateOnly)
     if (relocateOnly)
     {
         Relocate(pos.x, pos.y, pos.z, pos.o);
+        m_needsMapRelocation = true;
         return;
     }
+
+    RelocateOnMap(pos);
+}
+
+void Unit::RelocateOnMap(Position const& pos)
+{
+    m_needsMapRelocation = false;
 
     if (IsPlayer())
         static_cast<Player*>(this)->SetPosition(pos.x, pos.y, pos.z, pos.o);
@@ -11774,6 +11932,22 @@ void Unit::EndSpline()
     movespline->_Finalize();
 }
 
+// The client moving this unit sends CMSG_MOVE_SPLINE_DONE at the end of the spline, then its next moves, refused while
+// the spline runs here. The spline ends here at a map update, and the moves of a client with a low latency can be
+// handled in the world update just before it. The client starts its copy when it receives it: it cannot reach the end
+// before the duration has passed since the launch.
+void Unit::EndSplineDoneByClient(uint32 splineId)
+{
+    if (movespline->Finalized() || movespline->GetId() != splineId || movespline->isCyclic())
+        return;
+
+    if (WorldTimer::getMSTimeDiff(movespline->GetLaunchTime(), WorldTimer::getMSTime()) < movespline->Duration())
+        return;
+
+    EndSpline();
+    UpdateSplinePosition();
+}
+
 // This will create a new creature and set the current unit as the controller of that new creature
 Unit* Unit::TakePossessOf(SpellEntry const* spellEntry, SummonPropertiesEntry const* /*summonProp*/, uint32 effIdx, float x, float y, float z, float ang)
 {
@@ -11802,7 +11976,7 @@ Unit* Unit::TakePossessOf(SpellEntry const* spellEntry, SummonPropertiesEntry co
     if (x == 0.0f && y == 0.0f && z == 0.0f)
         pos = CreatureCreatePos(this, GetOrientation(), CONTACT_DISTANCE, ang);
 
-    uint32 lowGuid = GetMap()->GenerateLocalLowGuid(cinfo->GetHighGuid());
+    uint32 lowGuid = GetMap()->GenerateLocalLowGuid(cinfo->GetHighGuid(), cinfo->Entry);
     if (!possessed->Create(lowGuid, lowGuid, pos, cinfo))
     {
         delete possessed;
@@ -11831,7 +12005,7 @@ Unit* Unit::TakePossessOf(SpellEntry const* spellEntry, SummonPropertiesEntry co
         player->UnsummonPetTemporaryIfAny();
 
         player->GetCamera().SetView(possessed);                         // modify camera view to the creature view
-        player->SetMover(possessed);                                    // set mover so now we know that creature is "moved" by this unit
+        // the player moves the creature once it is created at the client (Player::TakeControlAtCreation)
     }
 
     // init CharmInfo class that will hold charm data
@@ -12018,7 +12192,11 @@ bool Unit::TakeCharmOf(Unit* charmed, uint32 spellId, bool advertised /*= true*/
 
     // Update charmed's client control status before altering flags
     if (const Player* controllingClientPlayer = charmed->GetClientControlling())
+    {
         controllingClientPlayer->UpdateClientControl(charmed, false);
+        // The client stops the unit without telling the other clients: stop it for everyone
+        charmed->StopMoving(true);
+    }
 
     // stop attacking
     charmed->AttackStop(true, true);
@@ -12216,10 +12394,26 @@ void Unit::Uncharm(Unit* charmed, uint32 /*spellId*/)
     // Detect if this charm is advertised in own charm field (public) or a private one
     const bool advertised = HasCharm(charmedGuid);
 
+    // The pet auras leave the unit charmed in place of the pet; those cast for that unit alone (Soul Link) end
+    if (advertised && !possess)
+    {
+        for (PetAuraSet::iterator itr = m_petAuras.begin(); itr != m_petAuras.end();)
+        {
+            PetAura const* petAura = *itr;
+            charmed->RemoveAurasDueToSpell(petAura->GetAura(charmed->GetEntry()));
+            if (petAura->IsRemovedOnChangePet())
+                itr = m_petAuras.erase(itr);
+            else
+                ++itr;
+        }
+    }
+
     if (possess)
     {
         charmed->clearUnitState(UNIT_STAT_POSSESSED);
         charmed->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_POSSESSED);
+        // The client of the possessor stops the unit without telling anyone
+        charmed->ApplyClientStop();
     }
     charmed->SetCharmerGuid(ObjectGuid());
     if (advertised)
@@ -12249,6 +12443,11 @@ void Unit::Uncharm(Unit* charmed, uint32 /*spellId*/)
             Unit* source = (fears.empty() ? nullptr : fears.back()->GetCaster());
             charmed->GetMotionMaster()->MoveFleeing(source ? source : this);
         }
+    }
+    else if (possess && charmed->movespline->Finalized())
+    {
+        // The other clients still see the last moves of the possessor: stop the unit for everyone
+        charmed->StopMoving(true);
     }
 
     const Position charmStartPosition = charmed->GetCharmInfo()->GetCharmStartPosition();
@@ -12310,6 +12509,8 @@ void Unit::Uncharm(Unit* charmed, uint32 /*spellId*/)
 
         const bool panic = charmed->IsInPanic(), fleeing = charmed->IsFleeing(), confused = charmed->IsConfused();
 
+        // A client takes no control of its character while a server spline still moves it
+        charmed->InterruptMoving();
         charmed->GetMotionMaster()->Clear(false, true);
         charmed->GetMotionMaster()->MoveIdle();
 
@@ -12375,8 +12576,9 @@ void Unit::Uncharm(Unit* charmed, uint32 /*spellId*/)
 
     if (player)
     {
-        // Player pet can be re-summoned here
-        if (advertised)
+        // the pet and the pet bar given up for a possession or an advertised charm come back at its end, unless another
+        // advertised charm holds their place
+        if ((advertised || possess) && !HasCharm())
         {
             player->ResummonPetTemporaryUnSummonedIfAny();
 
@@ -12709,12 +12911,14 @@ std::vector<Aura*> const& Unit::GetScriptedLocationAuras(AuraScriptLocation loca
     return m_scriptedLocations[location];
 }
 
-void Unit::AddComboPoints(Unit* target, int8 count)
+void Unit::AddComboPoints(Unit* target, int8 count, SpellEntry const* spellInfo /*= nullptr*/)
 {
     if (!count)
         return;
 
     // without combo points lost (duration checked in aura)
+    // the aura applied by the spell adding these points is kept: the caster is handled before the target
+    if (!spellInfo || !IsSpellHaveAura(spellInfo, SPELL_AURA_RETAIN_COMBO_POINTS))
     RemoveSpellsCausingAura(SPELL_AURA_RETAIN_COMBO_POINTS);
 
     if (target->GetObjectGuid() == m_comboTargetGuid)
@@ -12831,6 +13035,34 @@ void Unit::OverrideMountDisplayId(uint32 newDisplayId)
             SetUInt32Value(UNIT_FIELD_MOUNTDISPLAYID, mountedAuras.back()->GetAmount());
         m_overridenMountId = 0;
     }
+}
+
+void Unit::AddSummonForOnDeathDespawn(ObjectGuid guid)
+{
+    m_summonsForOnDeathDespawn.insert(guid);
+}
+
+void Unit::DespawnSummonsOnDeath()
+{
+    for (ObjectGuid guid : m_summonsForOnDeathDespawn)
+        if (Creature* summon = GetMap()->GetAnyTypeCreature(guid))
+            summon->ForcedDespawn();
+
+    m_summonsForOnDeathDespawn.clear();
+}
+
+void Unit::AddPvPSummon(ObjectGuid guid)
+{
+    // forget the summons that are gone
+    for (GuidSet::iterator itr = m_pvpSummons.begin(); itr != m_pvpSummons.end();)
+    {
+        if (_GetPvPSummon(*itr))
+            ++itr;
+        else
+            itr = m_pvpSummons.erase(itr);
+    }
+
+    m_pvpSummons.insert(guid);
 }
 
 bool Unit::MeetsSelectAttackingRequirement(Unit* target, SpellEntry const* spellInfo, uint32 selectFlags, SelectAttackingTargetParams params, int32 unitConditionId) const
@@ -13021,7 +13253,7 @@ Unit* Unit::SelectAttackingTarget(AttackingTarget target, uint32 position, Spell
 
             for (; ritr != threatlist.rend(); ++ritr)
             {
-                if (Unit* pTarget = GetMap()->GetUnit((*itr)->getUnitGuid()))
+                if (Unit* pTarget = GetMap()->GetUnit((*ritr)->getUnitGuid()))
                 {
                     if ((!selectFlags && !spellInfo) || MeetsSelectAttackingRequirement(pTarget, spellInfo, selectFlags, params, unitConditionId))
                         return pTarget;
@@ -13332,7 +13564,7 @@ void Unit::CharmCooldownInitialize(WorldPacket& data) const
             continue;
 
         if (cdData->IsPermanent())
-            catCDDuration |= 0x8000000;
+            catCDDuration |= 0x80000000;
 
         data << uint16(cdData->GetSpellId());
         data << uint16(cdData->GetCategory());              // spell category

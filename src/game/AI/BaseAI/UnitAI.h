@@ -41,6 +41,7 @@ struct CreatureSpellListTargeting;
 struct CreatureSpellList;
 
 #define TIME_INTERVAL_LOOK   5000
+#define TIME_INTERVAL_STEALTH_ALERT 15000
 #define VISIBILITY_RANGE    10000
 #define DISTANCING_CONSTANT 1.f
 
@@ -149,11 +150,20 @@ class UnitAI : public CombatActions
         /**
          * Called for reaction at stopping attack at no attackers or targets
          * This is called usually in Unit::SelectHostileTarget, if no more target exists
+         * Does nothing while IsReturningHome: the evade is already done
          */
         virtual void EnterEvadeMode();
 
         // Active escorts must not outrun their players during pathfinding recovery.
         virtual bool CanUseFastEvade() const { return true; }
+
+        /**
+         * True while the unit is out of combat and its current movement is the return home of its own evade
+         * A return home started by a script does not count (MoveTargetedHome without evade)
+         * Not the same as CombatManager::IsEvadingHome: a master that starts its return sets EVADE_HOME on its pets
+         * and guardians before it tells them to evade
+         */
+        bool IsReturningHome() const;
 
         /**
          * Called at reaching home after MoveTargetedHome
@@ -430,6 +440,7 @@ class UnitAI : public CombatActions
         void CheckForHelp(Unit* /*who*/, Unit* /*me*/, float /*dist*/);
         void DetectOrAttack(Unit* who);
         bool CanTriggerStealthAlert(Unit* who, float attackRadius) const;
+        bool IsBeyondStealthDetection(Unit* who) const;
 
         virtual void HandleMovementOnAttackStart(Unit* victim, bool targetChange) const;
 
@@ -587,6 +598,7 @@ class UnitAI : public CombatActions
 
         // How far a creature can detect in MoveInLineOfSight
         float m_visibilityDistance;
+        TimePoint m_lastStealthAlertTime;
 
         bool m_combatMovementStarted;
 

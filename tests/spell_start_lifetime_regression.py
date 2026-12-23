@@ -55,7 +55,7 @@ struct SpellEvent;
 struct Spell {
  Unit* m_trueCaster;Unit* m_caster;SpellEvent* m_spellEvent=nullptr;
  SpellEntry entry;SpellEntry const* m_spellInfo=&entry;SpellEntry const* m_triggeredByAuraSpell=nullptr;
- SpellCastTargets m_targets;Item* m_CastItem=nullptr;int m_spellState=SPELL_STATE_CREATED;
+ SpellCastTargets m_targets;Item* m_CastItem=nullptr;Item* GetCastItem()const{return m_CastItem;}int m_spellState=SPELL_STATE_CREATED;
  unsigned m_cast_count=0;bool m_ignoreConcurrentCasts=false;bool m_executedCurrently=false,m_referencedFromCurrentSpell=false;
  explicit Spell(Unit* u):m_trueCaster(u),m_caster(u){}
  ~Spell(){++destroyed;if(inStart)earlyDestroyed=true;}

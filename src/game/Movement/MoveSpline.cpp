@@ -19,6 +19,7 @@
 #include "MoveSpline.h"
 #include <sstream>
 #include "Log/Log.h"
+#include "Util/Timer.h"
 #include "Entities/Unit.h"
 
 #include <cmath>
@@ -144,6 +145,7 @@ namespace Movement
         splineflags = args.flags;
         facing = args.facing;
         m_Id = args.splineId;
+        m_launchTime = WorldTimer::getMSTime();
         point_Idx_offset = args.path_Idx_offset;
         time_passed = 0;
 
@@ -157,7 +159,7 @@ namespace Movement
         init_spline(args);
     }
 
-    MoveSpline::MoveSpline() : m_Id(0), speed(0), time_passed(0), point_Idx(0), point_Idx_offset(0)
+    MoveSpline::MoveSpline() : m_Id(0), m_launchTime(0), speed(0), time_passed(0), point_Idx(0), point_Idx_offset(0)
     {
         splineflags.done = true;
     }

@@ -94,7 +94,7 @@ enum SpellAuraHolderState
 class SpellAuraHolder
 {
     public:
-        SpellAuraHolder(SpellEntry const* spellproto, Unit* target, WorldObject* caster, Item* castItem, SpellEntry const* triggeredBy);
+        SpellAuraHolder(SpellEntry const* spellproto, Unit* target, WorldObject* caster, ObjectGuid castItemGuid, SpellEntry const* triggeredBy);
         ~SpellAuraHolder();
         Aura* m_auras[MAX_EFFECT_INDEX];
 
@@ -171,6 +171,7 @@ class SpellAuraHolder
         bool DropAuraCharge();                               // return true if last charge dropped
         void ResetSpellModCharges();
         bool HasModifier(const uint64& modId) const;
+        bool HasChargedSpellModifier() const;
 
         uint32 GetAuraApplyTime() const { return m_applyTime; }
         uint32 GetAuraApplyMSTime() const { return m_applyMSTime; } // milliseconds time
@@ -642,5 +643,5 @@ class GameObjectAura : public Aura
 };
 
 Aura* CreateAura(SpellEntry const* spellproto, SpellEffectIndex eff, int32 const* currentDamage, int32 const* currentBasePoints, SpellAuraHolder* holder, Unit* target, Unit* caster = nullptr, Item* castItem = nullptr, uint64 scriptValue = 0);
-SpellAuraHolder* CreateSpellAuraHolder(SpellEntry const* spellproto, Unit* target, WorldObject* caster, Item* castItem = nullptr, SpellEntry const* triggeredBy = nullptr);
+SpellAuraHolder* CreateSpellAuraHolder(SpellEntry const* spellproto, Unit* target, WorldObject* caster, ObjectGuid castItemGuid = ObjectGuid(), SpellEntry const* triggeredBy = nullptr);
 #endif

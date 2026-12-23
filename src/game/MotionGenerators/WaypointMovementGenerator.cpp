@@ -236,8 +236,13 @@ void WaypointMovementGenerator<Creature>::OnArrived(Creature& creature)
         SendNextWayPointPath(creature);
     }
 
+    // a last node without wait is passed while moving on to the first node, so no path is sent from it:
+    // the AI is told here that the path is finished, as SendNextWayPointPath does after a wait
+    bool lastNodePassed = i_path->begin()->first == m_currentWaypointNode->first && i_path->rbegin()->first == m_lastReachedWaypoint &&
+        !creature.movespline->Finalized() && IsActive(creature);
+
     // Fire event only if it is already moving to the next node (for normal start it is already done in SendNewPath)
-    if (!m_nodeIndexes.empty() && !Stopped(creature))
+    if ((!m_nodeIndexes.empty() || lastNodePassed) && !Stopped(creature))
     {
         bool inform = false;
         if (m_PathOrigin == PATH_FROM_EXTERNAL)
@@ -248,9 +253,9 @@ void WaypointMovementGenerator<Creature>::OnArrived(Creature& creature)
                 inform = true;
         }
 
-        // Inform AI that we start to move
+        // Inform AI that the creature starts to move or has passed the last node
         if (creature.AI() && inform)
-            InformAI(creature, uint32(EXTERNAL_WAYPOINT_MOVE_START), m_currentWaypointNode->first);
+            InformAI(creature, uint32(lastNodePassed ? EXTERNAL_WAYPOINT_FINISHED_LAST : EXTERNAL_WAYPOINT_MOVE_START), m_currentWaypointNode->first);
     }
 
     i_currentNode = m_currentWaypointNode->first;
@@ -474,6 +479,8 @@ bool WaypointMovementGenerator<Creature>::Update(Creature& creature, const uint3
             if (creature.movespline->Finalized())
             {
                 // we arrived to a node either by movespline finalized or node reached while creature continue to move
+                // the spline ended on the node: the creature is stopped while the node scripts and the AI run
+                creature.clearUnitState(UNIT_STAT_ROAMING_MOVE);
                 OnArrived(creature);                    // fire script events
                 if (!Stopped(creature))                 // check if not stopped in OnArrived
                     SendNextWayPointPath(creature);     // restart movement

@@ -1326,9 +1326,11 @@ struct npc_maxx_a_millionAI : public npc_escortAI
             case 58:
                 if (Player* player = GetPlayerForEscort())
                     player->RewardPlayerAndGroupAtEventExplored(QUEST_MARK_V_IS_ALIVE, m_creature);
+                m_creature->ClearTemporaryFaction();
                 m_creature->GetMotionMaster()->Clear(false, true);
                 m_creature->GetMotionMaster()->MoveIdle();
                 End();
+                m_creature->SetUInt32Value(UNIT_NPC_FLAGS, m_creature->GetCreatureInfo()->NpcFlags);
                 break;
         }
     }
@@ -1498,12 +1500,12 @@ struct npc_protectorate_demolitionistAI : public npc_escortAI
                 break;
             case 14:
                 DoScriptText(SAY_FINISH_2, m_creature);
+                SetEscortPaused(true);
                 if (Player* pPlayer = GetPlayerForEscort())
                 {
                     m_creature->SetFacingToObject(pPlayer);
                     pPlayer->RewardPlayerAndGroupAtEventExplored(QUEST_ID_DELIVERING_MESSAGE, m_creature);
                 }
-                SetEscortPaused(true);
                 m_uiEventTimer = 6000;
                 break;
         }
@@ -2261,7 +2263,7 @@ struct npc_dimensiusAI : public Scripted_NoMovementAI
     uint32 m_uiSpiralTimer;
     uint32 m_uiVaultTimer;
     uint32 m_uiConsumeTimer;
-    uint32 m_uiRainTimer;
+    uint32 m_uiRainTimer;    
     uint8 m_uiRainIndex;
     uint8 m_uiSpawnsDead;
 

@@ -98,6 +98,11 @@ void WorldSession::HandleLootOpcode(WorldPacket& recv_data)
     ObjectGuid lguid;
     recv_data >> lguid;
 
+    // the client sends this packet only for a unit or a player corpse: a gameobject or an item is opened by using
+    // it or by a spell
+    if (!lguid.IsUnit() && !lguid.IsCorpse())
+        return;
+
     // Check possible cheat
     if (!_player->IsAlive())
         return;
@@ -117,8 +122,6 @@ void WorldSession::HandleLootOpcode(WorldPacket& recv_data)
         return;
     }
 
-    if (!lguid.IsItem())
-    {
         if (lguid.IsUnit())
         {
             if (Unit* unit = _player->GetMap()->GetUnit(lguid))
@@ -131,20 +134,7 @@ void WorldSession::HandleLootOpcode(WorldPacket& recv_data)
                 }
             }
         }
-        else if (lguid.IsGameObject())
-        {
-            if (GameObject* go = _player->GetMap()->GetGameObject(lguid))
-            {
-                if (!go->IsAtInteractDistance(_player))
-                {
-                    _player->SendLootError(lguid, LOOT_ERROR_TOO_FAR);
-                    return;
-                }
-            }
-        }
-        else if (lguid.IsCorpse())
-        {
-            if (Corpse* corpse = _player->GetMap()->GetCorpse(lguid))
+    else if (Corpse* corpse = _player->GetMap()->GetCorpse(lguid))
             {
                 float range = 5.f;
                 if (range * range < _player->GetDistance(corpse, true, DIST_CALC_NONE))
@@ -153,8 +143,6 @@ void WorldSession::HandleLootOpcode(WorldPacket& recv_data)
                     return;
                 }
             }
-        }
-    }
 
     if (Loot* loot = sLootMgr.GetLoot(_player, lguid))
     {

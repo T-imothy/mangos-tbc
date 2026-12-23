@@ -9,8 +9,8 @@ def block(source,needle):
   if not depth:return source[start:end+1]
 if era=='wotlk':
  source=block((r/'src/game/Spells/SpellEffects.cpp').read_text(),'void Spell::EffectSummonObjectWild(')
- start=source.index('if (m_CastItem && m_CastItem->GetEntry() == 65000');body=source[start:source.index('\n\n',start)]
- main='''Item carrier;WorldObject caster;GameObject mailbox;auto*m_CastItem=&carrier;auto*m_trueCaster=&caster;auto*pGameObj=&mailbox;unsigned gameobject_id=142102;
+ start=source.index('if (GetCastItem() && GetCastItem()->GetEntry() == 65000');body=source[start:source.index('\n\n',start)]
+ main='''Item carrier;WorldObject caster;GameObject mailbox;auto*m_CastItem=&carrier;auto GetCastItem=[&](){return m_CastItem;};auto*m_trueCaster=&caster;auto*pGameObj=&mailbox;unsigned gameobject_id=142102;
  for(unsigned faction:{12u,29u,35u}){caster.faction=faction;mailbox.faction=55;__BODY__;assert(mailbox.faction==faction);}
  carrier.id=65001;mailbox.faction=55;__BODY__;assert(mailbox.faction==55);
  carrier.id=65000;gameobject_id=1;__BODY__;assert(mailbox.faction==55);

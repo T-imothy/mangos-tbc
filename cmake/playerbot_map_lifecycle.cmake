@@ -14,7 +14,7 @@ endfunction()
 file(READ "${playerbots_SOURCE_DIR}/playerbot/strategy/Engine.cpp" _lifecycle_text)
 string(REPLACE "\r\n" "\n" _lifecycle_text "${_lifecycle_text}")
 string(SHA256 _lifecycle_hash "${_lifecycle_text}")
-if(NOT _lifecycle_hash STREQUAL "9e1106ea5def5962a69972dd8a16a8020b3ab4c7a1f781eb298781d23688087e")
+if(NOT _lifecycle_hash STREQUAL "1e28903d6750c339ce205d280a0bd674c4240de87a425f5a50371a1481665ff7")
   message(FATAL_ERROR "Review map-lifecycle fix: upstream Engine.cpp changed")
 endif()
 mantech_lifecycle_replace(_lifecycle_text [==[bool Engine::DoNextAction(Unit* unit, int depth, bool minimal, bool isStunned)
@@ -67,7 +67,7 @@ set_source_files_properties("${_lifecycle_dir}/Engine.cpp" TARGET_DIRECTORY play
 file(READ "${playerbots_SOURCE_DIR}/playerbot/PlayerbotAI.cpp" _lifecycle_text)
 string(REPLACE "\r\n" "\n" _lifecycle_text "${_lifecycle_text}")
 string(SHA256 _lifecycle_hash "${_lifecycle_text}")
-if(NOT _lifecycle_hash STREQUAL "664635f9948d524f12200288b5376c519de47128631a030b12591d49a5e91466")
+if(NOT _lifecycle_hash STREQUAL "a9fb3e1e4668a62feea7769451d6f3738c357155ae8076521826d2417ad1dc58")
   message(FATAL_ERROR "Review map-lifecycle fix: upstream PlayerbotAI.cpp changed")
 endif()
 mantech_lifecycle_replace(_lifecycle_text [==[Unit* PlayerbotAI::GetUnit(ObjectGuid guid)
@@ -101,23 +101,31 @@ mantech_lifecycle_replace(_lifecycle_text [==[WorldObject* PlayerbotAI::GetWorld
     // GetMap asserts when the bot is detached during a map transfer.
     if (!guid || !bot || !bot->IsInWorld() || bot->IsBeingTeleported())]==])
 # Do not hold one bot's queue mutex while delivering to other bots.
-mantech_lifecycle_replace(_lifecycle_text [==[    std::list<ChatQueuedReply> delayedResponses;
+mantech_lifecycle_replace(_lifecycle_text [==[    std::queue<ChatQueuedReply> pendingReplies;
     {
         std::scoped_lock lock(chatRepliesMutex);
-        while (!chatReplies.empty())
+        if (!chatReplies.empty())
+            pendingReplies.swap(chatReplies);
+    }
+
+    std::list<ChatQueuedReply> delayedResponses;
+    while (!pendingReplies.empty())
         {
-            ChatQueuedReply holder = chatReplies.front();
+        ChatQueuedReply holder = pendingReplies.front();
             time_t checkTime = holder.m_time;
             if (checkTime && time(0) < checkTime)
             {
                 delayedResponses.push_back(holder);
-                chatReplies.pop();
+            pendingReplies.pop();
                 continue;
             }
             ChatReplyAction::ChatReplyDo(bot, holder.m_type, holder.m_guid1, holder.m_guid2, holder.m_msg, holder.m_chanName, holder.m_name);
-            chatReplies.pop();
+        pendingReplies.pop();
         }
 
+    if (!delayedResponses.empty())
+    {
+        std::scoped_lock lock(chatRepliesMutex);
         for (std::list<ChatQueuedReply>::iterator i = delayedResponses.begin(); i != delayedResponses.end(); ++i)
         {
             chatReplies.push(*i);

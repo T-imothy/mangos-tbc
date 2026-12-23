@@ -7,7 +7,7 @@ def block(s,marker):
  for i in range(opening,len(s)):
   depth+=(s[i]=='{')-(s[i]=='}')
   if not depth:return s[start:i+1]
-body=block((root/'src/game/Maps/MapPersistentStateMgr.cpp').read_text(),'void MapPersistentStateManager::PackInstances() const')
+body=block((root/'src/game/Maps/MapPersistentStateMgr.cpp').read_text(),'void MapPersistentStateManager::PackInstances()')
 trap=block((root/'src/game/Spells/SpellEffects.cpp').read_text(),'switch (lockType)')
 wrath=root.name=='wotlk'
 code=r'''
@@ -19,12 +19,15 @@ code=r'''
 #include <vector>
 #include <memory>
 using uint32=uint32_t;
+constexpr uint32 FIRST_INSTANCE_ID=2;
 struct Field {uint32 value;uint32 GetUInt32(){return value;}};
 struct Result {std::vector<Field> rows;size_t cursor=0;Field* Fetch(){return &rows[cursor];}bool NextRow(){return ++cursor<rows.size();}};
 struct DB {
  std::map<std::string,std::map<uint32,uint32>> tables;
  bool transaction=false;
- std::shared_ptr<Result> Query(const char*) {auto r=std::make_shared<Result>();for(auto p:tables["instance"])r->rows.push_back({p.first});return r->rows.empty()?nullptr:r;}
+ std::shared_ptr<Result> Query(const char* sql) {auto r=std::make_shared<Result>();
+ if(std::string(sql)=="SELECT MAX(id) FROM instance"){r->rows.push_back({tables["instance"].empty()?0u:tables["instance"].rbegin()->first});return r;}for(auto p:tables["instance"])r->rows.push_back({p.first});return r->rows.empty()?nullptr:r;}
+ void Execute(const char* sql){assert(transaction);assert(std::string(sql)=="DELETE FROM account_instances_entered WHERE InstanceId NOT IN (SELECT id FROM instance)");}
  void BeginTransaction(){assert(!transaction);transaction=true;}
  void PExecute(const char* sql,uint32 to,uint32 from){
   assert(transaction);std::string text=sql;auto name=text.substr(7,text.find(' ',7)-7);
@@ -35,7 +38,7 @@ struct DB {
 } CharacterDatabase;
 struct BarGoLink {BarGoLink(size_t){}void step(){}};
 struct Log {template<class...T>void outString(T...){} } sLog;
-struct MapPersistentStateManager {void PackInstances()const;};
+struct MapPersistentStateManager {uint32 m_firstNewInstanceId=0;void _DelInvalidInstanceReferences()const{assert(CharacterDatabase.transaction);}void PackInstances();};
 enum {LOCKTYPE_NONE,LOCKTYPE_DISARM_TRAP,LOCKTYPE_OPEN_ATTACKING,LOCKTYPE_OPEN,LOCKTYPE_OPEN_TINKERING,GO_ACTIVATED};
 struct GO {bool activated=false;void SetLootState(int){activated=true;}unsigned GetEntry(){return 180583;}};
 struct SpellInfo {unsigned Id=6477;};
@@ -46,12 +49,14 @@ code+=trap.replace('sLog.','trapLog.')+'}\n'+body
 code+=r'''
 int main(){MapPersistentStateManager mgr;
  for(unsigned mask=0;mask<256;++mask){CharacterDatabase.tables.clear();
-  for(auto name: {"instance","creature_respawn","gameobject_respawn","corpse","character_instance","group_instance"}){
+  for(auto name: {"instance","creature_respawn","gameobject_respawn","corpse","character_instance","group_instance","account_instances_entered"}){
    auto &t=CharacterDatabase.tables[name];for(unsigned i=1;i<=8;++i)if(mask&(1u<<(i-1)))t[i]=100+i;
   }
   auto before=CharacterDatabase.tables.at("instance");mgr.PackInstances();
-  std::map<uint32,uint32> expected;unsigned next=WRATH?2:1;
-  for(auto row:before){if(WRATH&&row.first==1)expected[1]=row.second;else expected[next++]=row.second;}
+  std::map<uint32,uint32> expected;unsigned next=FIRST_INSTANCE_ID;
+  for(auto row:before)if(row.first>=FIRST_INSTANCE_ID)expected[next++]=row.second;
+  for(auto row:before)if(row.first<FIRST_INSTANCE_ID)expected[next++]=row.second;
+  assert(mgr.m_firstNewInstanceId==next);
   for(auto &table:CharacterDatabase.tables)assert(table.second==expected);
   mgr.PackInstances();for(auto &table:CharacterDatabase.tables)assert(table.second==expected);
  }
@@ -63,4 +68,4 @@ with tempfile.TemporaryDirectory(prefix='instance-pack-') as folder:
  p=Path(folder);(p/'test.cpp').write_text(code)
  subprocess.run(['cl','/nologo','/EHsc','/std:c++17','/DWRATH='+str(int(wrath)),str(p/'test.cpp'),'/Fe:'+str(p/'test.exe'),'/Fo:'+str(p/'test.obj')],check=True)
  subprocess.run([str(p/'test.exe')],check=True)
-print('PASS: 256 save layouts, six reference tables, repeated packing, reserved slot and trap opening')
+print('PASS: 256 save layouts, seven reference tables, repeated packing, reserved slot and trap opening')

@@ -69,6 +69,7 @@ GridMap::GridMap(): m_gridIntHeightMultiplier(0)
     m_liquidEntry = nullptr;
     m_liquid_map  = nullptr;
     m_fullyLoaded = false;
+    m_hasTerrain = false;
 }
 
 GridMap::~GridMap()
@@ -128,6 +129,7 @@ bool GridMap::loadData(char const* filename)
         }
 
         fclose(in);
+        m_hasTerrain = !isHoleEverywhere();
         return true;
     }
 
@@ -154,6 +156,7 @@ void GridMap::unloadData()
     m_liquidFlags = nullptr;
     m_liquid_map  = nullptr;
     m_gridGetHeight = &GridMap::getHeightFromFlat;
+    m_hasTerrain = false;
 }
 
 bool GridMap::loadAreaData(FILE* in, uint32 offset, uint32 /*size*/)
@@ -299,6 +302,17 @@ bool GridMap::isHole(int row, int col) const
     uint16 hole = m_holes[cellRow][cellCol];
 
     return (hole & holetab_h[holeCol] & holetab_v[holeRow]) != 0;
+}
+
+bool GridMap::isHoleEverywhere() const
+{
+    // each hole flag covers 2x2 squares of the height map
+    for (int row = 0; row < MAP_RESOLUTION; row += 2)
+        for (int col = 0; col < MAP_RESOLUTION; col += 2)
+            if (!isHole(row, col))
+                return false;
+
+    return true;
 }
 
 float GridMap::getHeightFromFloat(float x, float y) const
@@ -833,6 +847,18 @@ bool TerrainInfo::CanCheckLiquidLevel(float x, float y) const
     return const_cast<TerrainInfo*>(this)->GetGrid(x, y);
 }
 
+bool TerrainInfo::HasLoadedTerrain(float x, float y) const
+{
+    // same bounds as GetGrid, which also reject NaN
+    const float fx = 32 - x / SIZE_OF_GRIDS;
+    const float fy = 32 - y / SIZE_OF_GRIDS;
+    if (!(fx > -1.0f && fx < MAX_NUMBER_OF_GRIDS) || !(fy > -1.0f && fy < MAX_NUMBER_OF_GRIDS))
+        return false;
+
+    GridMap const* gmap = m_GridMaps[(int)fx][(int)fy];
+    return gmap && gmap->HasTerrain();
+}
+
 int TerrainInfo::RefGrid(const uint32& x, const uint32& y)
 {
     MANGOS_ASSERT(x < MAX_NUMBER_OF_GRIDS);
@@ -1262,9 +1288,16 @@ float TerrainInfo::GetWaterOrGroundLevel(float x, float y, float /*z*/, float& g
 
 GridMap* TerrainInfo::GetGrid(const float x, const float y, bool loadOnlyMap /*= false*/)
 {
+    // Range-check as floats before the int cast, which is undefined for NaN, inf or huge values.
+    // The negated comparisons reject NaN.
+    const float fx = 32 - x / SIZE_OF_GRIDS;
+    const float fy = 32 - y / SIZE_OF_GRIDS;
+    if (!(fx > -1.0f && fx < MAX_NUMBER_OF_GRIDS) || !(fy > -1.0f && fy < MAX_NUMBER_OF_GRIDS))
+        return nullptr;
+
     // half opt method
-    int gx = (int)(32 - x / SIZE_OF_GRIDS);                 // grid x
-    int gy = (int)(32 - y / SIZE_OF_GRIDS);                 // grid y
+    int gx = (int)fx;                                       // grid x
+    int gy = (int)fy;                                       // grid y
 
     // quick check if GridMap already loaded
     GridMap* pMap = m_GridMaps[gx][gy];

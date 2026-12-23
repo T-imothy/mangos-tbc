@@ -17,7 +17,7 @@ string(REPLACE "Unit::AuraList const& auras = target->GetAurasByType((AuraType)t
 file(READ "${playerbots_SOURCE_DIR}/playerbot/ChatHelper.cpp" _hot_chat)
 string(REPLACE "\r\n" "\n" _hot_chat "${_hot_chat}")
 string(SHA256 _hot_hash "${_hot_chat}")
-if(NOT _hot_hash STREQUAL "39a3bff8143202d5e54062d5bb8622639e1caa41cf1676c9956b52a1f88635d4")
+if(NOT _hot_hash STREQUAL "1096ccd17724edbbadcad1565b5340b0e168515b526196e6c7b1555169cf336a")
   message(FATAL_ERROR "Review link parser hot path: pinned ChatHelper.cpp changed")
 endif()
 string(FIND "${_hot_chat}" "std::set<uint32> ChatHelper::ExtractAllQuestIds" _hot_start)
