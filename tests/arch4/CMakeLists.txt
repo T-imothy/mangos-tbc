@@ -125,6 +125,7 @@ add_test(NAME guardian_owner COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}
 add_test(NAME startup_template_validation COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/contrib/tests/startup_template_regression.py)
 add_test(NAME retention_visibility COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/contrib/tests/visibility_retention_regression.py)
 if(BUILD_PLAYERBOTS)
+  add_test(NAME travel_shutdown COMMAND ${Python3_EXECUTABLE} ${_arch4_playerbots_source}/tests/travel_shutdown_regression.py ONE)
   add_test(NAME retention_travel COMMAND ${Python3_EXECUTABLE} ${_arch4_playerbots_source}/tests/travel_route_recovery_regression.py)
   add_test(NAME retention_flee COMMAND ${Python3_EXECUTABLE} ${_arch4_playerbots_source}/tests/flee_distance_recovery_regression.py)
 endif()
