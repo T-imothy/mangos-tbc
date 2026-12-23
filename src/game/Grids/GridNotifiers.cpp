@@ -48,7 +48,10 @@ void VisibleNotifier::Notify()
         WorldObject* target = player.GetMap()->GetWorldObject(guid);
         if (!target)
         {
-            sLog.outCustomLog("Object was %s in current map.", player.GetMap()->m_objRemoveList.find(guid) == player.GetMap()->m_objRemoveList.end() ? "not found" : "found");
+#ifdef ENABLE_PLAYERBOTS
+            if (player.isRealPlayer())
+#endif
+                sLog.outCustomLog("Object was %s in current map.", player.GetMap()->m_objRemoveList.find(guid) == player.GetMap()->m_objRemoveList.end() ? "not found" : "found");
             player.ScheduleOutOfRange(guid);
             continue;
         }

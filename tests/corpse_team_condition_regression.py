@@ -18,6 +18,9 @@ code=r"""#include <cassert>
 #include <iostream>
 using uint8=std::uint8_t;using uint32=std::uint32_t;
 #define DEBUG_LOG(...) ((void)0)
+#define DEBUG_FILTER_LOG(...) ((void)0)
+#define DETAIL_FILTER_LOG(...) (++badParameters)
+int badParameters=0;
 enum {CONDITION_FROM_REFERING_LOOT=1,CONFIG_BOOL_ALLOW_TWO_SIDE_INTERACTION_AUCTION=1,CONDITION_FLAG_SWAP_TARGETS=2,CONDITION_FLAG_REVERSE_RESULT=1};using ConditionSource=int;
 struct World{bool allow=false;bool getConfig(int){return allow;}}sWorld;
 struct Log{int errors=0;void outErrorDb(const char*,...){++errors;}}sLog;
@@ -36,7 +39,7 @@ int main(){ConditionEntry c;Player horde(67),alliance(469);Corpse hc(67),ac(469)
  c.m_flags=CONDITION_FLAG_SWAP_TARGETS;assert(c.Meets(&alliance,&m,&hc,0));assert(!c.Meets(&horde,&m,&ac,0));
  c.m_flags|=CONDITION_FLAG_REVERSE_RESULT;assert(c.Meets(&horde,&m,&ac,0));
  sWorld.allow=true;c.m_flags=0;assert(c.Meets(&ac,&m,nullptr,CONDITION_FROM_REFERING_LOOT));
- assert(sLog.errors==2);std::cout<<"PASS native team condition: player/corpse teams, swap, reverse, bad targets, auction override\n";}
+ assert(sLog.errors==0 && badParameters==2);std::cout<<"PASS native team condition: player/corpse teams, swap, reverse, bad targets, auction override\n";}
 """
 with tempfile.TemporaryDirectory(prefix='corpse-team-regression-') as temp:
  p=Path(temp);(p/'test.cpp').write_text(code);compiler='cl' if shutil.which('cl') else 'c++'

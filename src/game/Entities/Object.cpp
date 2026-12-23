@@ -2657,19 +2657,19 @@ void WorldObject::UpdateVisibility()
     for (auto itr = m_clientGUIDsIAmAt.begin(); itr != m_clientGUIDsIAmAt.end();)
     {
         Player* client = GetMap()->GetPlayer(*itr);
-        ++itr;                                              // ScheduleOutOfRange takes the client off the list
-        if (client && !isVisibleForInState(client, client->GetCamera().GetBody(), true))
-        {
-            client->ScheduleOutOfRange(this);
-            client->AfterVisibilityDestroy(this);
-            }
-        }
-        else
+        if (!client)
         {
             // A departed client cannot receive updates on this map.
             itr = m_clientGUIDsIAmAt.erase(itr);
             continue;
         }
+        ++itr; // ScheduleOutOfRange removes this client from the set.
+        if (!isVisibleForInState(client, client->GetCamera().GetBody(), true))
+        {
+            client->ScheduleOutOfRange(this);
+            client->AfterVisibilityDestroy(this);
+        }
+    }
 
     WorldObjectCreateAccumulator notifier(*this);
     Cell::VisitWorldObjects(this, notifier, GetVisibilityData().GetVisibilityDistance());

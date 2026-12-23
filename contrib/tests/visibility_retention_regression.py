@@ -46,7 +46,11 @@ struct Visibility {
     bool overridden=false;
     bool IsVisibilityOverridden() const { return overridden; }
 };
+using GuidVector=std::vector<ObjectGuid>;
+struct GenericTransport;
 struct WorldObject {
+    GenericTransport* carrier=nullptr;
+    GenericTransport* GetTransport() const { return carrier; }
     ObjectGuid guid; int type=TYPEID_UNIT; bool visible=true;
     Visibility visibility;
     std::set<Player*> clients;
@@ -66,6 +70,7 @@ struct Map {
     std::set<ObjectGuid> m_objRemoveList;
     std::deque<ObjectGuid> m_objRemoveOrder;
     int infiniteCalls=0;
+    void UpdateInfinite(Player&) { ++infiniteCalls; }
     WorldObject* GetWorldObject(ObjectGuid id) {
         auto it=objects.find(id); return it==objects.end()?nullptr:it->second;
     }
@@ -79,6 +84,12 @@ struct Player:Unit {
     Map* map=nullptr; GenericTransport* transport=nullptr;
     GuidSet guids; Session session;
     int beforeDestroy=0;
+    GuidSet missed;
+    int queued=0;
+    void GetObjectsNotMetByCameraVisit(GuidVector& out) const { out.assign(missed.begin(),missed.end()); }
+    void ScheduleOutOfRange(ObjectGuid id) { guids.erase(id); ++queued; }
+    void ScheduleOutOfRange(WorldObject* obj) { RemoveAtClient(obj); ++queued; }
+    void AfterVisibilityDestroy(WorldObject*) {}
     Player() { type=TYPEID_PLAYER; }
     bool isRealPlayer() const { return real; }
     Map* GetMap() { return map; }
@@ -90,6 +101,7 @@ struct Player:Unit {
     bool IsPendingPhaseChange() const { return phase; }
     void RemovePendingPhaseChange() { phase=false; }
     void BeforeVisibilityDestroy(Creature*) { ++beforeDestroy; }
+    void UpdateVisibilityOf(WorldObject*,WorldObject* obj) { if (!obj->visible) RemoveAtClient(obj); }
     void UpdateVisibilityOf(Player*,WorldObject* obj,UpdateData&) {
         if (!obj->visible) RemoveAtClient(obj);
     }
@@ -104,7 +116,7 @@ struct Logger { int count=0; template<class... T> void outCustomLog(T...) { ++co
 struct VisibleNotifier {
     Camera& i_camera; GuidSet i_clientGUIDs; UpdateData& i_data;
     WorldObjectSet i_visibleNow; bool i_processSend;
-    VisibleNotifier(Camera& c,UpdateData& d,bool send):i_camera(c),i_clientGUIDs(c.owner->guids),i_data(d),i_processSend(send){}
+    VisibleNotifier(Camera& c,UpdateData& d,bool send):i_camera(c),i_clientGUIDs(c.owner->guids),i_data(d),i_processSend(send){ c.owner->missed=c.owner->guids; }
     void Notify();
 };
 __NOTIFY__
@@ -119,7 +131,7 @@ void roaming(bool real) {
             int n=tick*32+j; objects[n].guid=ObjectGuid(n+1);
             map.objects[objects[n].guid]=&objects[n];
             p.AddAtClient(&objects[n]);
-            notify.i_clientGUIDs.erase(objects[n].guid);
+            notify.i_clientGUIDs.erase(objects[n].guid); p.missed.erase(objects[n].guid);
         }
         notify.Notify();
         require(p.guids.size()==32,"roaming retains only current visible GUIDs, not every visited cell");
@@ -128,7 +140,8 @@ void roaming(bool real) {
 #ifdef ENABLE_PLAYERBOTS
     if(!real) require(p.session.sends==0,"bot-only cleanup does not enable final client notifications");
 #endif
-    if(real) require(p.session.sends>0,"human out-of-range packets still sent");
+    require(p.queued==int(objects.size()-32),"schedule exactly one removal per old object");
+    require(p.session.sends==0,"the client update tick owns packet delivery");
 }
 void missing(bool real) {
     Map map; Player p; p.map=&map; p.real=real; p.guids.insert(ObjectGuid(55));
@@ -145,11 +158,11 @@ void exceptions(bool real) {
     Map map; Player p; p.map=&map; p.real=real; Camera c{&p};
     Creature passenger,farVisible,farHidden,ship,infinite;
     passenger.guid=1; farVisible.guid=2; farHidden.guid=3; ship.guid=900001; infinite.guid=900002;
-    farVisible.visibility.overridden=true; farHidden.visibility.overridden=true; farHidden.visible=false;
+    farVisible.visibility.overridden=true; farHidden.visibility.overridden=true; farHidden.visible=false; infinite.visibility.overridden=true;
     for(auto* obj:{&passenger,&farVisible,&farHidden,&ship,&infinite}) {
         map.objects[obj->guid]=obj; p.AddAtClient(obj);
     }
-    GenericTransport transport; transport.passengers.push_back(&passenger);
+    GenericTransport transport; transport.passengers.push_back(&passenger); passenger.carrier=&transport;
     p.transport=&transport; p.phase=true;
     UpdateData data; VisibleNotifier(c,data,false).Notify();
     require(p.guids.count(passenger.guid)==1,"transport passenger remains visible");

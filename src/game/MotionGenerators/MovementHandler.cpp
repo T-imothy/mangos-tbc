@@ -335,16 +335,16 @@ void WorldSession::HandleMoveTeleportAckOpcode(WorldPacket& recv_data)
     _player->m_movementInfo.ChangePosition(dest.coord_x, dest.coord_y, dest.coord_z, dest.orientation);
 #endif
 
-    plMover->SetFallInformation(0, dest.coord_z);
+    _player->SetFallInformation(0, dest.coord_z);
 
     // A near teleport can also cross one of the internal continent
     // partitions (notably boats and zeppelins). Move the server-side player
     // to the matching map copy after the client acknowledges the position.
-    if (sWorld.getConfig(CONFIG_BOOL_CONTINENTS_INSTANCIATE) && plMover->GetMap()->IsContinent())
+    if (sWorld.getConfig(CONFIG_BOOL_CONTINENTS_INSTANCIATE) && _player->GetMap()->IsContinent())
     {
-        uint32 const partitionId = sMapMgr.GetContinentInstanceId(plMover->GetMapId(), dest.coord_x, dest.coord_y);
-        if (partitionId != plMover->GetInstanceId())
-            sMapMgr.ScheduleInstanceSwitch(plMover, partitionId);
+        uint32 const partitionId = sMapMgr.GetContinentInstanceId(_player->GetMapId(), dest.coord_x, dest.coord_y);
+        if (partitionId != _player->GetInstanceId())
+            sMapMgr.ScheduleInstanceSwitch(_player, partitionId);
     }
 
     GenericTransport* currentTransport = nullptr;
