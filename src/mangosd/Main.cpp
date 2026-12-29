@@ -20,8 +20,10 @@
 /// @{
 /// \file
 
+#include <algorithm>
 #include "Common.h"
 #include "Database/DatabaseEnv.h"
+#include "Database/WorldContent.h"
 #include "Config/Config.h"
 #include "Util/ProgressBar.h"
 #include "Log/Log.h"
@@ -32,11 +34,12 @@
 #include <openssl/opensslv.h>
 #include <openssl/crypto.h>
 #include <openssl/provider.h>
+#include <cm/paths/Paths.h>
+#include <filesystem>
 #include <openssl/err.h>
 
 #include <boost/program_options.hpp>
 #include <boost/version.hpp>
-#include <boost/filesystem.hpp>
 
 #include <iostream>
 #include <string>
@@ -47,6 +50,9 @@
 
 #ifdef _WIN32
 #include "Platform/ServiceWin32.h"
+#ifdef _MSC_VER
+#include "Platform/WheatyExceptionReport.h"
+#endif
 char serviceName[] = "mangosd";
 char serviceLongName[] = "MaNGOS world service";
 char serviceDescription[] = "Massive Network Game Object Server";
@@ -68,20 +74,34 @@ DatabaseType LogsDatabase;                                  ///< Accessor to the
 
 uint32 realmID;                                             ///< Id of the realm
 
+extern std::string_view const ConfigDocumentation;           // the text of the .conf.dist file, added by CMake
+extern std::string_view const AnticheatDocumentation;
+#if defined(BUILD_AHBOT) || defined(ENABLE_PLAYERBOTS)
+extern std::string_view const AhBotDocumentation;
+#endif
+#ifdef ENABLE_PLAYERBOTS
+extern std::string_view const PlayerbotDocumentation;
+#endif
+
 /// Launch the mangos server
 int main(int argc, char* argv[])
 {
     MaNGOS::InstallFatalHandlers();
 
-    std::string auctionBotConfig, configFile, aiPlayerBotConfig, serviceParameter;
+    std::string auctionBotConfig, configFile, aiPlayerBotConfig, serviceParameter, settingsPart, otherDatabase, worldAction;
+    std::vector<std::string> newSettings;
 
     boost::program_options::options_description desc("Allowed options");
     desc.add_options()
-    ("ahbot,a", boost::program_options::value<std::string>(&auctionBotConfig), "ahbot configuration file")
+    ("ahbot,a", boost::program_options::value<std::string>(&auctionBotConfig)->default_value(_AUCTIONHOUSEBOT_CONFIG), "ahbot configuration file")
     ("config,c", boost::program_options::value<std::string>(&configFile)->default_value(_MANGOSD_CONFIG), "configuration file")
-#ifdef ENABLE_PLAYERBOTS
-    ("aiplayerbot,p", boost::program_options::value<std::string>(&aiPlayerBotConfig)->default_value(_D_AIPLAYERBOT_CONFIG), "aiplayerbot configuration file")
-#endif
+    ("show", "print where the settings come from and those that were changed, and exit")
+    ("settings", boost::program_options::value<std::string>(&settingsPart)->implicit_value(""), "print the settings that have this text in their name, and exit")
+    ("set", boost::program_options::value<std::vector<std::string>>(&newSettings), "change a setting, name=value, and exit")
+    ("reset", "give all the settings their default values, those of the server or of a module, and exit")
+    ("world", boost::program_options::value<std::string>(&worldAction), "for a world in SQLite. status: print where it is and what is wrong; update: install the newest one; repair: install a clean one; restore: put back the one that was there before. And exit")
+    ("use", boost::program_options::value<std::string>(&otherDatabase), "use this database of settings instead, made when it is not there")
+    ("aiplayerbot,p", boost::program_options::value<std::string>(&aiPlayerBotConfig)->default_value(SYSCONFDIR"aiplayerbot.conf"), "aiplayerbot configuration file")
     ("help,h", "prints usage")
     ("version,v", "print version and exit")
 #ifdef _WIN32
@@ -118,12 +138,10 @@ int main(int argc, char* argv[])
         return 1;
     }
 
-    if (vm.count("ahbot"))
-        sAuctionHouseBot.SetConfigFileName(auctionBotConfig);
+    sAuctionHouseBot.SetConfigFileName(auctionBotConfig);
 
 #ifdef ENABLE_PLAYERBOTS
-    if (vm.count("aiplayerbot"))
-        _D_AIPLAYERBOT_CONFIG = aiPlayerBotConfig;
+    _D_AIPLAYERBOT_CONFIG = aiPlayerBotConfig;
 #endif
 
 #ifdef _WIN32                                                // windows service command need execute before config read
@@ -146,12 +164,72 @@ int main(int argc, char* argv[])
     }
 #endif
 
-    if (!sConfig.SetSource(configFile, "Mangosd_"))
+    bool const isCommand = vm.count("show") || vm.count("settings") || vm.count("set") || vm.count("reset");
+    bool const isConfigured = sConfig.SetServerSource(configFile, !vm["config"].defaulted(), otherDatabase, "Mangosd_", ConfigDocumentation, !isCommand);
+
+    Config::AddModule(_ANTICHEAT_CONFIG, false, "Anticheat_", AnticheatDocumentation, !isCommand);
+#ifdef BUILD_AHBOT
+    Config::AddModule(auctionBotConfig, !vm["ahbot"].defaulted(), "Mangosd_", AhBotDocumentation, !isCommand);
+#elif defined(ENABLE_PLAYERBOTS)                             // which have their own
+    Config::AddModule(_AUCTIONHOUSEBOT_CONFIG, false, "AHBot_", AhBotDocumentation, !isCommand);
+#endif
+#ifdef ENABLE_PLAYERBOTS
+    Config::AddModule(aiPlayerBotConfig, !vm["aiplayerbot"].defaulted(), "PlayerBots_", PlayerbotDocumentation, !isCommand);
+#else
+    Config::AddMissingModule(aiPlayerBotConfig, "AiPlayerbot.", "This server was built without the playerbots (BUILD_PLAYERBOTS).");
+#endif
+#ifndef BUILD_AHBOT
+    Config::AddMissingModule(auctionBotConfig, "AuctionHouseBot.", "This server was built without this auction house bot (BUILD_AHBOT).");
+#endif
+#if defined(BUILD_AHBOT) || !defined(ENABLE_PLAYERBOTS)
+    Config::AddMissingModule(_AUCTIONHOUSEBOT_CONFIG, "AhBot.", "This server was built without the auction house bot of the playerbots (BUILD_PLAYERBOTS, without BUILD_AHBOT).");
+#endif
+
+    if (vm.count("reset"))                                   // even when the settings cannot be used
+        return sConfig.RunReset() ? 0 : 1;
+
+    if (!isConfigured)
     {
-        sLog.outError("Could not find configuration file %s.", configFile.c_str());
+        sLog.outError("%s", sConfig.GetError().c_str());
         Log::WaitBeforeContinueIfNeed();
         return 1;
     }
+
+    if (isCommand)
+        return sConfig.RunCommands(newSettings, vm.count("settings") ? &settingsPart : nullptr, vm.count("show")) ? 0 : 1;
+
+#ifdef MANTECH_REQUIRE_MYSQL
+    // Never create empty realm databases after a missed settings import.
+    // Configuration stays in local SQLite.
+    for (char const* key : {"LoginDatabaseInfo", "WorldDatabaseInfo", "CharacterDatabaseInfo", "LogsDatabaseInfo"})
+    {
+        std::string const address = sConfig.GetStringDefault(key);
+        if (address.empty() || address.front() == ';' || address.back() == ';' ||
+            std::count(address.begin(), address.end(), ';') != 4)
+        {
+            sLog.outError("Startup blocked. %s needs a MySQL connection in this build. Verify the settings import.", key);
+            sLog.Flush();
+            return 1;
+        }
+    }
+#endif
+
+    if (vm.count("world") && !WorldContent::IsAction(worldAction))
+    {
+        std::cerr << "ERROR: --world needs status, update, repair or restore" << std::endl;
+        return 1;
+    }
+    if (worldAction == "status")
+    {
+        std::cout << WorldContent::Status() << std::flush;
+        return 0;
+    }
+    if (!worldAction.empty())
+        return WorldContent::Prepare(worldAction, false) ? 0 : 1;
+
+#if defined(_WIN32) && defined(_MSC_VER)
+    WheatyExceptionReport::SetLogsDir(sConfig.GetStringDefault("LogsDir").c_str());
+#endif
 
 #ifndef _WIN32                                               // posix daemon commands need apply after config read
     if (vm.count("s"))
@@ -159,6 +237,10 @@ int main(int argc, char* argv[])
         switch (::tolower(serviceParameter[0]))
         {
             case 'r':
+                // while there is a terminal, and time: who starts the daemon does not wait long
+                if (!DatabaseContent::AreAccountsReady(false) || !DatabaseContent::PrepareCharacters(false) || !DatabaseContent::PrepareLogs(false) || !WorldContent::Prepare("", false))
+                    return 1;
+                // before the first use of sLog: its threads would not follow
                 startDaemon();
                 break;
             case 's':
@@ -182,13 +264,15 @@ int main(int argc, char* argv[])
     sLog.outString("Built on %s at %s", __DATE__, __TIME__);
     sLog.outString("Built for %s", _ENDIAN_PLATFORM);
     sLog.outString("Using commit hash(%s) committed on %s", REVISION_ID, REVISION_DATE);
-    sLog.outString("Using configuration file %s.", configFile.c_str());
+    sConfig.LogOrigin();
+    Config::LogModules();
 
     DETAIL_LOG("%s (Library: %s)", OPENSSL_VERSION_TEXT, OpenSSL_version(OPENSSL_VERSION));
     // Load OpenSSL 3.0+ providers
 #ifdef _WIN32
-    // For bundled OpenSSL library
-    OSSL_PROVIDER_set_default_search_path(nullptr, boost::filesystem::current_path().string().c_str());
+    // For bundled OpenSSL library: in the current folder, or beside this program
+    std::filesystem::path const legacyModule = std::filesystem::absolute(cm::paths::find("legacy.dll"));
+    OSSL_PROVIDER_set_default_search_path(nullptr, legacyModule.parent_path().string().c_str());
 #endif
     OSSL_PROVIDER* openssl_legacy = OSSL_PROVIDER_load(nullptr, "legacy");
     if (!openssl_legacy)

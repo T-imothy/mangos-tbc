@@ -30,6 +30,7 @@
 #include "Util/Timer.h"
 #include "SystemConfig.h"
 #include "CliRunnable.h"
+#include "Chat/Chat.h"
 #include "RASocket.h"
 #include "Util/Util.h"
 #include "revision_sql.h"
@@ -40,9 +41,10 @@
 
 #include "Config/Config.h"
 #include "Database/DatabaseEnv.h"
+#include "Database/WorldContent.h"
 #include "Policies/Singleton.h"
-#include "Network/AsyncListener.hpp"
-#include "Network/AsyncSocket.hpp"
+
+#include <cm/net/Server.h>
 
 #include <boost/thread.hpp>
 
@@ -155,21 +157,43 @@ class FreezeDetectorRunnable : public MaNGOS::Runnable
 int Master::Run()
 {
     ///- Reserve the listening ports first, so that an instance which cannot open them stops before touching the PID file and the databases
-    std::unique_ptr<MaNGOS::AsyncListener<WorldSocket>> listener = MaNGOS::AsyncListener<WorldSocket>::Create(m_context,
-            sConfig.GetStringDefault("BindIP", "0.0.0.0"), sConfig.GetIntDefault("WorldServerPort", DEFAULT_WORLDSERVER_PORT),
-            std::max(1, sConfig.GetIntDefault("Network.ListenBacklog", 4096)));
-    if (!listener)
+    cm::net::ServerOptions options;
+    options.connection.max_message = 16 * 1024;             // the client sends 10 KB at most
+    options.connection.max_waiting = 8 * 1024 * 1024;       // for a client that is slow to take the world around it
+    options.linger = std::chrono::milliseconds(500);        // a kicked client sees it soon, after the last packet
+    options.max_connections = cm::net::allow_many_connections() / 4 * 3; // the others: databases, maps, logs
+    options.problem = [](std::string_view text) { sLog.outError("Network: %s", std::string(text).c_str()); };
+
+    // Nobody is accepted before the network threads run, once the world is loaded
+    std::unique_ptr<cm::net::Server> listener = std::make_unique<cm::net::Server>(m_context.get_executor(),
+        [](std::shared_ptr<cm::net::Connection> connection) -> boost::asio::awaitable<void>
+        {
+            auto const socket = std::make_shared<WorldSocket>(std::move(connection));
+            co_await socket->Run();
+        }, options);
+    if (auto const place = listener->listen(sConfig.GetStringDefault("BindIP", "0.0.0.0"), sConfig.GetIntDefault("WorldServerPort", DEFAULT_WORLDSERVER_PORT)); !place)
     {
+        sLog.outError("World server: %s", place.error().c_str());
         Log::WaitBeforeContinueIfNeed();
         return 1;
     }
 
-    std::unique_ptr<MaNGOS::AsyncListener<RASocket>> raListener;
+    std::unique_ptr<cm::net::Server> raListener;
     if (sConfig.GetBoolDefault("Ra.Enable", false))
     {
-        raListener = MaNGOS::AsyncListener<RASocket>::Create(m_raContext, sConfig.GetStringDefault("Ra.IP", "0.0.0.0"), sConfig.GetIntDefault("Ra.Port", 3443));
-        if (!raListener)
+        cm::net::ServerOptions raOptions;
+        raOptions.max_connections = 100;
+        raOptions.linger = std::chrono::milliseconds(500);
+        raOptions.problem = [](std::string_view text) { sLog.outError("Remote access: %s", std::string(text).c_str()); };
+
+        raListener = std::make_unique<cm::net::Server>(m_raContext.get_executor(), [](std::shared_ptr<cm::net::Connection> connection) -> boost::asio::awaitable<void>
         {
+            auto const socket = std::make_shared<RASocket>(std::move(connection));
+            co_await socket->Run();
+        }, raOptions);
+        if (auto const place = raListener->listen(sConfig.GetStringDefault("Ra.IP", "0.0.0.0"), sConfig.GetIntDefault("Ra.Port", 3443)); !place)
+        {
+            sLog.outError("Remote access: %s", place.error().c_str());
             Log::WaitBeforeContinueIfNeed();
             return 1;
         }
@@ -224,6 +248,9 @@ int Master::Run()
     ///- Catch termination signals
     _HookSignals();
 
+    ///- The names of the commands for the console, read before the world thread uses their table
+    std::vector<std::string> const commandNames = CliHandler(0, SEC_CONSOLE, [](char const*) {}).GetCommandNames();
+
     ///- Launch WorldRunnable thread
     MaNGOS::Thread world_thread(new WorldRunnable);
     world_thread.setPriority(MaNGOS::Priority_Highest);
@@ -247,7 +274,7 @@ int Master::Run()
 #endif
     {
         ///- Launch CliRunnable thread
-        cliThread = new MaNGOS::Thread(new CliRunnable);
+        cliThread = new MaNGOS::Thread(new CliRunnable(commandNames));
     }
 
     ///- Handle affinity for multiple processors and process priority on Windows
@@ -312,7 +339,6 @@ int Master::Run()
             networkThreadCount = 1;
         }
         WorldSocket::LoadPacketCooldowns();
-        listener->Start();
 
         std::vector<std::thread> threads;
         for (int32 i = 0; i < networkThreadCount; ++i)
@@ -321,7 +347,6 @@ int Master::Run()
         std::thread m_raThread;
         if (raListener)
         {
-            raListener->Start();
             m_raThread = std::thread([this]() { m_raContext.run(); });
         }
 
@@ -388,28 +413,32 @@ int Master::Run()
 
     if (cliThread)
     {
+        if (sLog.CloseConsole())
+            cliThread->wait();
 #ifdef _WIN32
-        // send keyboard input to safely unblock the CLI thread that is waiting for an user input
-        HANDLE hStdIn = GetStdHandle(STD_INPUT_HANDLE);
-        INPUT_RECORD ir[2] = { 0 };
+        else
+        {
+            // send keyboard input to safely unblock the CLI thread that is waiting for an user input
+            HANDLE hStdIn = GetStdHandle(STD_INPUT_HANDLE);
+            INPUT_RECORD ir[2] = { 0 };
 
-        ir[0].EventType = KEY_EVENT;
-        ir[0].Event.KeyEvent.bKeyDown = TRUE;
-        ir[0].Event.KeyEvent.wRepeatCount = 1;
-        ir[0].Event.KeyEvent.uChar.AsciiChar = VK_RETURN;
-        ir[0].Event.KeyEvent.dwControlKeyState = 0;
+            ir[0].EventType = KEY_EVENT;
+            ir[0].Event.KeyEvent.bKeyDown = TRUE;
+            ir[0].Event.KeyEvent.wRepeatCount = 1;
+            ir[0].Event.KeyEvent.uChar.AsciiChar = VK_RETURN;
+            ir[0].Event.KeyEvent.dwControlKeyState = 0;
 
-        ir[1] = ir[0];
-        ir[1].Event.KeyEvent.bKeyDown = FALSE;
+            ir[1] = ir[0];
+            ir[1].Event.KeyEvent.bKeyDown = FALSE;
 
-        DWORD dwNumWrtn = -1;
-        WriteConsoleInput(hStdIn, ir, 2, &dwNumWrtn);
+            DWORD dwNumWrtn = -1;
+            WriteConsoleInput(hStdIn, ir, 2, &dwNumWrtn);
 
-        cliThread->wait();
+            cliThread->wait();
+        }
 #else
-
-        cliThread->destroy();
-
+        else
+            cliThread->destroy();
 #endif
 
         delete cliThread;
@@ -433,6 +462,9 @@ bool Master::_StartDB()
         sLog.outError("Database not specified in configuration file");
         return false;
     }
+    if (!DatabaseContent::AreAccountsReady(true) || !DatabaseContent::PrepareCharacters(true) || !DatabaseContent::PrepareLogs(true) || !WorldContent::Prepare("", true))
+        return false;
+
     sLog.outString("World Database total connections: %i", nConnections + 1);
 
     ///- Initialise the world database

@@ -1,5 +1,9 @@
 option(DEBUG                                "Include additional debug-code in core"     OFF)
 option(WARNINGS                             "Show all warnings during compile"          OFF)
+# Asked for until SQLite was in every server
+if(SQLITE)
+  message(STATUS "-DSQLITE=ON is not needed: the servers have MySQL and SQLite, the DatabaseInfo settings tell which one to use")
+endif()
 option(POSTGRESQL                           "Use PostgreSQL"                            OFF)
 option(PCH                                  "Use precompiled headers"                   ON)
 option(BUILD_GAME_SERVER                    "Build game server"                         ON)
@@ -23,7 +27,11 @@ option(BUILD_RECASTDEMOMOD                  "Build map/vmap/mmap viewer"        
 option(BUILD_GIT_ID                         "Build git_id"                              OFF)
 option(BUILD_DOCS                           "Build documentation with doxygen"          OFF)
 option(CMAKE_INTERPROCEDURAL_OPTIMIZATION   "Enable link-time optimizations"            OFF)
-option(Boost_USE_STATIC_LIBS                "Link Boost statically"                     ON)
+option(Boost_USE_STATIC_LIBS                "Link your own Boost statically"            ON)
+option(SYSTEM_BOOST                         "Use the Boost installed on the system"     OFF)
+option(SYSTEM_ZLIB                          "Use the zlib installed on the system"      OFF)
+option(SYSTEM_BZIP2                         "Use the bzip2 installed on the system"     OFF)
+option(SYSTEM_SQLITE                        "Use the SQLite installed on the system"    OFF)
 set(DEV_BINARY_DIR ${CMAKE_BINARY_DIR} CACHE STRING "Executable directory on Windows")
 
 # TODO: options that should be checked/created:
@@ -40,7 +48,7 @@ message(STATUS
     PCH                     Use precompiled headers
     DEBUG                   Include additional debug-code in core
     WARNINGS                Show all warnings during compile
-    POSTGRESQL              Use PostgreSQL instead of mysql
+    POSTGRESQL              Use PostgreSQL instead of MySQL and SQLite, which are both in the servers
     BUILD_GAME_SERVER       Build game server (core server)
     BUILD_LOGIN_SERVER      Build login server (auth server)
     BUILD_EXTRACTORS        Build map/dbc/vmap/mmap extractor
@@ -52,8 +60,19 @@ message(STATUS
     BUILD_GIT_ID            Build git_id
     BUILD_DOCS              Build documentation with doxygen
     CMAKE_INTERPROCEDURAL_OPTIMIZATION Enable link-time optimizations
-    Boost_USE_STATIC_LIBS   Link Boost statically (set it to OFF on systems
-                                that provide only shared Boost libraries)
+    Boost_USE_STATIC_LIBS   Link your own Boost statically (set it to OFF on systems
+                                that provide only shared Boost libraries). The
+                                downloaded Boost is always static
+    BOOST_ROOT              Folder of the Boost to use. Boost is downloaded when neither
+                                BOOST_ROOT nor SYSTEM_BOOST is set
+    SYSTEM_BOOST            Use the Boost installed on the system
+    ZLIB_ROOT, BZip2_ROOT, SQLite3_ROOT
+                            Folder of the zlib, bzip2 or SQLite to use. They are downloaded
+                                when neither this nor SYSTEM_<name> is set
+    SYSTEM_ZLIB, SYSTEM_BZIP2, SYSTEM_SQLITE
+                            Use the one installed on the system
+    USE_LOCAL_CM_BASE       Use the folder cm_base beside this one, when there is one, to
+                                change it with the servers (default: ON)
     BUILD_SCRIPTDEV         Build scriptdev. (Disable it to speedup build
                                 in dev mode by not including scripts)
 

@@ -19,10 +19,18 @@ ConfVersion=2021031501
 # REALMD SETTINGS
 #
 #    LoginDatabaseInfo
-#        Database connection settings for the realm server.
-#        Default: hostname;port;username;password;database
-#                       The hostname is always reached over TCP, localhost included
+#        The database of the accounts. The same as LoginDatabaseInfo of mangosd.
+#        Default: "db/tbcrealmd.sqlite" - a file of SQLite. When the path is not whole, it starts from the folder of the settings,
+#                       realmd.db. It is made there when it does not exist, if its name ends with .db or .sqlite, and updated
+#                 hostname;port;username;password;database - use MySQL or MariaDB, for example
+#                       "127.0.0.1;3306;mangos;mangos;tbcrealmd". The hostname is always reached over TCP, localhost included
 #                 .;/path/to/unix_socket;username;password;database - use Unix sockets at Unix/Linux
+#
+#    SQLite.DownloadAddress
+#        Where the databases for SQLite are published. Never used with MySQL.
+#        Default: ""    - the address that this version of the server knows
+#                 "off" - nothing is downloaded: put the .zip beside the database yourself
+#                 an address, http or https, for databases of yours: tbc-realmd-<version>.zip and .txt
 #
 #    LogsDir
 #         Logs directory setting.
@@ -69,6 +77,18 @@ ConfVersion=2021031501
 #        Logfile name
 #        Default: "Realmd.log"
 #                 "" - empty name disable creating log file
+#
+#    LogKeepDays
+#        A new log file every day, kept for this number of days. Realmd.log is the file of the day; at midnight, or at the
+#        next start, it is renamed to Realmd_YYYY-MM-DD.log, and the ones that are too old are deleted.
+#        Default: 7 - a week
+#                 0 - one file, cleared at every start
+#
+#    LogMaxSize
+#        The size a log file can reach, in megabytes. Then its oldest lines are removed to make room for the new ones.
+#        With LogKeepDays, the file of each day can have this size.
+#        Default: 50
+#                 0 - no limit
 #
 #    LogTimestamp
 #        Logfile with timestamp of server start in name
@@ -128,7 +148,8 @@ ConfVersion=2021031501
 #
 ###################################################################################################################
 
-LoginDatabaseInfo = "127.0.0.1;3306;mangos;mangos;tbcrealmd"
+LoginDatabaseInfo = "db/tbcrealmd.sqlite"
+SQLite.DownloadAddress = ""
 LogsDir = ""
 MaxPingTime = 30
 RealmServerPort = 3724
@@ -139,6 +160,8 @@ PidFile = ""
 LogLevel = 0
 LogTime = 0
 LogFile = "Realmd.log"
+LogKeepDays = 7
+LogMaxSize = 50
 LogTimestamp = 0
 LogFileLevel = 0
 LogColors = ""

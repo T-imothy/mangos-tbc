@@ -18,6 +18,10 @@
 # disable warnings for dependencies
 DisableWarnings()
 
+include(FetchContent)
+set(FETCHCONTENT_UPDATES_DISCONNECTED ON)
+include(${CMAKE_SOURCE_DIR}/cmake/dependency_origin.cmake)
+
 
 # overwrite target creation macro to add dependencies folder property
 set(SET_DEPENDENCY_PROP TRUE)
@@ -70,8 +74,19 @@ macro(add_custom_target _target)
     endif()
 endmacro()
 add_subdirectory(recastnavigation)
+if (BUILD_GAME_SERVER OR BUILD_LOGIN_SERVER OR BUILD_EXTRACTORS)
+  add_subdirectory(boost)
+endif()
+if (BUILD_GAME_SERVER OR BUILD_LOGIN_SERVER OR BUILD_EXTRACTORS)
+  add_subdirectory(cm_base)
+endif()
+add_subdirectory(zlib)
+if (BUILD_GAME_SERVER OR BUILD_LOGIN_SERVER OR BUILD_EXTRACTORS)
+  add_subdirectory(sqlite)
+endif()
 add_subdirectory(src)
 if (BUILD_EXTRACTORS)
+  add_subdirectory(bzip2)
   add_subdirectory(libmpq)
 endif()
 

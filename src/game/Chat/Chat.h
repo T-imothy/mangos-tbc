@@ -684,6 +684,12 @@ class ChatHandler
 
         bool HandleHelpCommand(char* args);
         bool HandleCommandsCommand(char* args);
+        bool HandleConfigListCommand(char* args);
+        bool HandleConfigSetCommand(char* args);
+        bool HandleConfigShowCommand(char* args);
+        bool HandleCustomListCommand(char* args);
+        bool HandleCustomOffCommand(char* args);
+        bool HandleCustomOnCommand(char* args);
         bool HandleStartCommand(char* args);
         bool HandleDismountCommand(char* args);
         bool HandleSaveCommand(char* args);
@@ -911,6 +917,9 @@ class CliHandler : public ChatHandler
         AccountTypes GetAccessLevel() const override;
         bool isAvailable(ChatCommand const& cmd) const override;
         void SendSysMessage(const char* str) override;
+
+        // The whole names of the commands that this handler can use: "account set password"
+        std::vector<std::string> GetCommandNames();
         std::string GetNameLink() const override;
         bool needReportToTarget(Player* chr) const override;
         LocaleConstant GetSessionDbcLocale() const override;
