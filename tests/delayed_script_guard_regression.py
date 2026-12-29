@@ -19,9 +19,9 @@ struct WorldObject:Object{};
 struct Info {int command=31,data_flags=0;};
 struct ScriptAction {
  Info info;Info* m_script=&info;int m_sourceGuid=1,m_targetGuid=2;
- WorldObject source,target,buddy;bool sourceExists=false,targetExists=false;unsigned searches=0,executions=0;bool commandResult=false;
+ WorldObject source,target,buddy;bool sourceExists=false,targetExists=false;unsigned searches=0,executions=0;bool commandResult=false,found=true,cancel=false;
  bool GetScriptCommandObject(int guid,bool,Object*& o){o=guid==1?(sourceExists?&source:nullptr):(targetExists?&target:nullptr);return true;}
- std::pair<bool,bool> GetScriptProcessTargets(WorldObject*,WorldObject*,std::vector<WorldObject*>&sources,std::vector<WorldObject*>&){++searches;if(info.data_flags&16)sources.push_back(&buddy);return {true,false};}
+ std::pair<bool,bool> GetScriptProcessTargets(WorldObject*,WorldObject*,std::vector<WorldObject*>&sources,std::vector<WorldObject*>&,bool& endSequence){++searches;if(!found){endSequence=cancel;return {false,false};}if(info.data_flags&16)sources.push_back(&buddy);return {true,false};}
  bool ExecuteDbscriptCommand(WorldObject*,WorldObject*,Object*,bool){++executions;return commandResult;}
  bool HandleScriptStep();
 };
@@ -32,6 +32,8 @@ int main(){
  ScriptAction target;target.targetExists=true;assert(!target.HandleScriptStep());assert(target.searches==1);
  ScriptAction explicitBuddy;explicitBuddy.info.data_flags=16;assert(!explicitBuddy.HandleScriptStep());assert(explicitBuddy.searches==1&&explicitBuddy.executions==1);
  ScriptAction regular;regular.info.command=15;assert(!regular.HandleScriptStep());assert(regular.searches==1);
+ ScriptAction skip;skip.sourceExists=true;skip.found=false;assert(!skip.HandleScriptStep());assert(skip.searches==1&&!skip.executions);
+ ScriptAction recover;recover.sourceExists=true;recover.found=false;recover.cancel=true;assert(recover.HandleScriptStep());assert(recover.searches==1&&!recover.executions);
  ScriptAction terminate;terminate.sourceExists=true;terminate.commandResult=true;assert(terminate.HandleScriptStep());assert(terminate.executions==1);
 }
 '''
