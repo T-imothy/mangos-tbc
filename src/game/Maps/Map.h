@@ -650,6 +650,11 @@ class Map : public GridRefManager<NGridType>
         std::vector<IdleBotAIUpdateRequest> m_idleBotDueUpdates;
         std::vector<IdleBotAIUpdateRequest> m_idleBotDispatchUpdates;
         size_t m_idleBotRoundRobinCursor;
+        // These counters belong to the map, which can update less frequently than the world.
+        uint32 m_aiTick = 0;
+        uint32 m_aiWindow = 0, m_peakIdleWait = 0, m_peakFullGap = 0, m_peakDueAge = 0;
+        uint32 m_fullTurns = 0, m_lateTurns = 0, m_promotedTurns = 0;
+        std::unordered_map<uint32, uint32> m_lastFullTick;
         uint32 m_backgroundBotBudgetPercent = 100;
         uint32 m_backgroundBotRecoveryStreak = 0;
 #endif

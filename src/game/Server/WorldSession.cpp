@@ -51,6 +51,9 @@
 #include <cstdarg>
 #include <iostream>
 #include <zlib.h>
+#include "Config/Config.h"
+#include <chrono>
+#include <iterator>
 
 #ifdef ENABLE_PLAYERBOTS
 #include "playerbot/playerbot.h"
@@ -67,13 +70,18 @@ class MovementPacketBuffer
             return EncodedSize() + packet.wpos() + sizeof(uint8) + sizeof(uint16) < 900000;
         }
 
-        void Add(WorldPacket const& packet) { m_packets.push_back(packet); }
+        void Add(WorldPacket const& packet)
+        {
+            m_packets.push_back(packet);
+            m_encoded += packet.wpos() + sizeof(uint8) + sizeof(uint16);
+        }
         bool Empty() const { return m_packets.empty(); }
 
         std::vector<WorldPacket> Take()
         {
             std::vector<WorldPacket> result;
             result.swap(m_packets);
+            m_encoded = 0;
             return result;
         }
 
@@ -105,14 +113,8 @@ class MovementPacketBuffer
         }
 
     private:
-        size_t EncodedSize() const
-        {
-            size_t size = 0;
-            for (WorldPacket const& packet : m_packets)
-                size += packet.wpos() + sizeof(uint8) + sizeof(uint16);
-            return size;
-        }
-
+        size_t EncodedSize() const { return m_encoded; }
+        size_t m_encoded = 0;
         std::vector<WorldPacket> m_packets;
 };
 
@@ -121,7 +123,10 @@ namespace
     class MovementBroadcastPool
     {
         public:
-            MovementBroadcastPool(uint32 threadCount, uint32 maxQueuedBatches) : m_maxQueuedBatches(maxQueuedBatches)
+            MovementBroadcastPool(uint32 threadCount, uint32 maxQueuedBatches) :
+                m_maxQueuedBatches(maxQueuedBatches),
+                m_overloadWaitMs(std::clamp(sConfig.GetIntDefault("MovementBroadcast.OverloadWaitMs", 2), 0, 50)),
+                m_coalesceOnOverload(sConfig.GetBoolDefault("MovementBroadcast.CoalesceOnOverload", true))
             {
                 m_lanes.reserve(threadCount);
                 for (uint32 i = 0; i < threadCount; ++i)
@@ -158,22 +163,68 @@ namespace
 
                 size_t const laneIndex = (reinterpret_cast<uintptr_t>(socket.get()) >> 4) % m_lanes.size();
                 Lane& lane = *m_lanes[laneIndex];
+                size_t bytes = 0;
+                for (auto const& packet : packets)
+                    bytes += packet.wpos() + 3;
+                auto const queued = Clock::now();
                 std::unique_lock<std::mutex> guard(lane.lock);
-                lane.spaceAvailable.wait(guard, [&]() { return lane.stopping || lane.jobs.size() < m_maxQueuedBatches; });
-                if (lane.stopping)
-                    return;
-
-                lane.jobs.push_back(Job{std::move(socket), std::move(packets), compressionMinimum});
+                if (lane.stopping) return;
+                if (lane.jobs.size() >= m_maxQueuedBatches)
+                {
+                    ++lane.pressure;
+                    lane.spaceAvailable.wait_for(guard, std::chrono::milliseconds(m_overloadWaitMs),
+                        [&]() { return lane.stopping || lane.jobs.size() < m_maxQueuedBatches; });
+                    if (lane.stopping) return;
+                    // Preserve every opcode (including stop, launch and transport) in
+                    // original order. Never replace a batch or evict a different client.
+                    if (lane.jobs.size() >= m_maxQueuedBatches && m_coalesceOnOverload)
+                    {
+                        auto& last = lane.jobs.back();
+                        if (last.socket == socket && last.bytes + bytes < 900000)
+                        {
+                            last.packets.insert(last.packets.end(), std::make_move_iterator(packets.begin()),
+                                std::make_move_iterator(packets.end()));
+                            lane.bytes += bytes;
+                            lane.peakBytes = std::max(lane.peakBytes, lane.bytes);
+                            last.bytes += bytes;
+                            ++lane.joined;
+                            return;
+                        }
+                    }
+                }
+                if (lane.jobs.size() >= m_maxQueuedBatches)
+                {
+                    // Help the worker with exactly one FIFO job on saturation. The
+                    // consumer lock serializes writes, never held while awaiting work.
+                    guard.unlock();
+                    std::unique_lock<std::mutex> writer(lane.delivery);
+                    guard.lock();
+                    if (lane.stopping) return;
+                    if (lane.jobs.size() >= m_maxQueuedBatches)
+                    {
+                        Job first = Pop(lane);
+                        Push(lane, Job{std::move(socket), std::move(packets), compressionMinimum, bytes, queued});
+                        ++lane.assisted;
+                        guard.unlock();
+                        lane.ready.notify_one();
+                        Send(first);
+                        return;
+                    }
+                }
+                Push(lane, Job{std::move(socket), std::move(packets), compressionMinimum, bytes, queued});
                 guard.unlock();
                 lane.ready.notify_one();
             }
 
         private:
+            using Clock = std::chrono::steady_clock;
             struct Job
             {
                 std::shared_ptr<WorldSocket> socket;
                 std::vector<WorldPacket> packets;
                 uint32 compressionMinimum;
+                size_t bytes;
+                Clock::time_point queued;
             };
 
             struct Lane
@@ -181,46 +232,79 @@ namespace
                 std::mutex lock;
                 std::condition_variable ready;
                 std::condition_variable spaceAvailable;
+                std::mutex delivery;
+                Clock::time_point window = Clock::now();
+                size_t bytes = 0, peakBytes = 0, peakDepth = 0;
+                uint32 maxAge = 0, pressure = 0, joined = 0, assisted = 0;
                 std::deque<Job> jobs;
                 std::thread worker;
                 bool stopping = false;
             };
 
+            static void Push(Lane& lane, Job&& job)
+            {
+                lane.bytes += job.bytes;
+                lane.jobs.push_back(std::move(job));
+                lane.peakDepth = std::max(lane.peakDepth, lane.jobs.size());
+                lane.peakBytes = std::max(lane.peakBytes, lane.bytes);
+            }
+
+            static Job Pop(Lane& lane)
+            {
+                Job job = std::move(lane.jobs.front());
+                lane.jobs.pop_front();
+                lane.bytes -= job.bytes;
+                auto const now = Clock::now();
+                lane.maxAge = std::max(lane.maxAge, uint32(std::chrono::duration_cast<std::chrono::milliseconds>(now - job.queued).count()));
+                if (now - lane.window >= std::chrono::minutes(1))
+                {
+                    sLog.outPerformance("MOVEMENT_QUEUE_WINDOW peak_depth=%u peak_bytes=" UI64FMTD " age_max_ms=%u pressure=%u joined=%u assisted=%u",
+                        uint32(lane.peakDepth), static_cast<unsigned long long>(lane.peakBytes), lane.maxAge, lane.pressure, lane.joined, lane.assisted);
+                    lane.window = now;
+                    lane.peakBytes = lane.bytes;
+                    lane.peakDepth = lane.jobs.size();
+                    lane.maxAge = lane.pressure = lane.joined = lane.assisted = 0;
+                }
+                return job;
+            }
+
+            static void Send(Job& job)
+            {
+                if (!job.socket || job.socket->IsClosed()) return;
+                if (job.packets.size() >= job.compressionMinimum)
+                {
+                    WorldPacket compressed;
+                    if (MovementPacketBuffer::BuildCompressed(job.packets, compressed))
+                    {
+                        job.socket->SendPacket(compressed);
+                        return;
+                    }
+                }
+                for (WorldPacket const& packet : job.packets)
+                    job.socket->SendPacket(packet);
+            }
+
             static void RunLane(Lane& lane)
             {
                 for (;;)
                 {
-                    Job job;
-                    {
-                        std::unique_lock<std::mutex> guard(lane.lock);
-                        lane.ready.wait(guard, [&]() { return lane.stopping || !lane.jobs.empty(); });
-                        if (lane.stopping && lane.jobs.empty())
-                            return;
-
-                        job = std::move(lane.jobs.front());
-                        lane.jobs.pop_front();
-                    }
+                    std::unique_lock<std::mutex> guard(lane.lock);
+                    lane.ready.wait(guard, [&]() { return lane.stopping || !lane.jobs.empty(); });
+                    if (lane.stopping && lane.jobs.empty()) return;
+                    guard.unlock();
+                    std::lock_guard<std::mutex> writer(lane.delivery);
+                    guard.lock();
+                    if (lane.jobs.empty()) continue;
+                    Job job = Pop(lane);
+                    guard.unlock();
                     lane.spaceAvailable.notify_one();
-
-                    if (!job.socket || job.socket->IsClosed())
-                        continue;
-
-                    if (job.packets.size() >= job.compressionMinimum)
-                    {
-                        WorldPacket compressed;
-                        if (MovementPacketBuffer::BuildCompressed(job.packets, compressed))
-                        {
-                            job.socket->SendPacket(compressed);
-                            continue;
-                        }
-                    }
-
-                    for (WorldPacket const& packet : job.packets)
-                        job.socket->SendPacket(packet);
+                    Send(job);
                 }
             }
 
             uint32 m_maxQueuedBatches;
+            uint32 m_overloadWaitMs;
+            bool m_coalesceOnOverload;
             std::vector<std::unique_ptr<Lane>> m_lanes;
     };
 

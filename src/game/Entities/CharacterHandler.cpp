@@ -73,14 +73,32 @@ class PlayerbotLoginQueryHolder : public LoginQueryHolder
 private:
     uint32 masterAccountId;
     PlayerbotHolder* playerbotHolder;
+    ObjectGuid controller;
 
 public:
     PlayerbotLoginQueryHolder(PlayerbotHolder* playerbotHolder, uint32 masterAccount, uint32 accountId, uint32 guid)
-        : LoginQueryHolder(accountId, ObjectGuid(HIGHGUID_PLAYER, guid)), masterAccountId(masterAccount), playerbotHolder(playerbotHolder) { }
+        : LoginQueryHolder(accountId, ObjectGuid(HIGHGUID_PLAYER, guid)), masterAccountId(masterAccount), playerbotHolder(playerbotHolder)
+    {
+        if (playerbotHolder != &sRandomPlayerbotMgr)
+        {
+            WorldSession* session = sWorld.FindSession(masterAccount);
+            if (session && session->GetPlayer() && session->GetPlayer()->GetPlayerbotMgr() == playerbotHolder)
+                controller = session->GetPlayer()->GetObjectGuid();
+        }
+    }
 
 public:
     uint32 GetMasterAccountId() const { return masterAccountId; }
-    PlayerbotHolder* GetPlayerbotHolder() { return playerbotHolder; }
+    PlayerbotHolder* Resolve(WorldSession* session) const
+    {
+        if (playerbotHolder == &sRandomPlayerbotMgr)
+            return &sRandomPlayerbotMgr;
+        Player* player = session ? session->GetPlayer() : nullptr;
+        if (!player || !controller || player->GetObjectGuid() != controller ||
+            player->GetPlayerbotMgr() != playerbotHolder)
+            return nullptr;
+        return player->GetPlayerbotMgr();
+    }
 };
 
 void PlayerbotHolder::AddPlayerBot(uint32 playerGuid, uint32 masterAccount)
@@ -103,7 +121,11 @@ void PlayerbotHolder::AddPlayerBot(uint32 playerGuid, uint32 masterAccount)
         return;
     }
 
-    CharacterDatabase.DelayQueryHolder(this, &PlayerbotHolder::HandlePlayerBotLoginCallback, holder);
+    // A player-owned holder can disappear before the database answers. Bind
+    // the long-lived dispatcher and resolve the exact requesting holder on completion.
+    if (!CharacterDatabase.DelayQueryHolder(static_cast<PlayerbotHolder*>(&sRandomPlayerbotMgr),
+            &PlayerbotHolder::HandlePlayerBotLoginCallback, holder))
+        delete holder;
 }
 
 void PlayerbotHolder::HandlePlayerBotLoginCallback(QueryResult* dummy, SqlQueryHolder* holder)
@@ -111,21 +133,20 @@ void PlayerbotHolder::HandlePlayerBotLoginCallback(QueryResult* dummy, SqlQueryH
     if (!holder)
         return;
 
-    PlayerbotLoginQueryHolder* lqh = (PlayerbotLoginQueryHolder*)holder;
+    std::unique_ptr<PlayerbotLoginQueryHolder> lqh(static_cast<PlayerbotLoginQueryHolder*>(holder));
     uint32 masterAccount = lqh->GetMasterAccountId();
 
     WorldSession* masterSession = masterAccount ? sWorld.FindSession(masterAccount) : NULL;
-    uint32 botAccountId = lqh->GetAccountId();
-    WorldSession* botSession = new WorldSession(botAccountId, NULL, SEC_PLAYER, 1, 0, LOCALE_enUS, "", 0, 0, false);
-    botSession->SetNoAnticheat();
-
-    // has bot already been added?
-    if (sObjectMgr.GetPlayer(lqh->GetGuid(), false))
+    PlayerbotHolder* owner = lqh->Resolve(masterSession);
+    if (!owner || !sPlayerbotAIConfig.enabled || sObjectMgr.GetPlayer(lqh->GetGuid(), false))
         return;
+    uint32 botAccountId = lqh->GetAccountId();
+    std::unique_ptr<WorldSession> botSession(new WorldSession(botAccountId, NULL, SEC_PLAYER, 1, 0, LOCALE_enUS, "", 0, 0, false));
+    botSession->SetNoAnticheat();
 
     uint32 guid = lqh->GetGuid().GetRawValue();
 
-    botSession->HandlePlayerLogin(lqh); // will delete lqh
+    botSession->HandlePlayerLogin(lqh.release()); // Takes ownership, including load failures.
 
     Player* bot = botSession->GetPlayer();
     if (!bot)
@@ -139,20 +160,18 @@ void PlayerbotHolder::HandlePlayerBotLoginCallback(QueryResult* dummy, SqlQueryH
     if (sObjectMgr.GetPlayer(bot->GetObjectGuid(), false) != bot)
     {
         sLog.outError("Error logging in bot %d, the character failed to load", guid);
-        delete botSession;                                  // logs out and deletes the unloaded player without saving it
         return;
     }
 
     bot->RemovePlayerbotMgr();
-
-    sRandomPlayerbotMgr.OnPlayerLogin(bot);
 
     bool allowed = false;
     if (botAccountId == masterAccount)
     {
         allowed = true;
     }
-    else if (masterSession && sPlayerbotAIConfig.allowGuildBots && bot->GetGuildId() == masterSession->GetPlayer()->GetGuildId())
+    else if (masterSession && masterSession->GetPlayer() && sPlayerbotAIConfig.allowGuildBots &&
+             bot->GetGuildId() && bot->GetGuildId() == masterSession->GetPlayer()->GetGuildId())
     {
         allowed = true;
     }
@@ -163,17 +182,19 @@ void PlayerbotHolder::HandlePlayerBotLoginCallback(QueryResult* dummy, SqlQueryH
 
     if (allowed)
     {
-        OnBotLogin(bot);
+        sRandomPlayerbotMgr.OnPlayerLogin(bot);
+        owner->OnBotLogin(bot);
+        botSession.release(); // Registered bots follow the existing logout path.
         return;
     }
 
-    if (masterSession)
+    if (masterSession && masterSession->GetPlayer())
     {
         ChatHandler ch(masterSession);
         ch.PSendSysMessage("You are not allowed to control bot %s", bot->GetName());
     }
 
-    LogoutPlayerBot(bot->GetObjectGuid());
+    // An unregistered session is still owned here. Its destructor performs native logout.
     sLog.outError("Attempt to add not allowed bot %s, please try to reset all random bots", bot->GetName());
 }
 #endif

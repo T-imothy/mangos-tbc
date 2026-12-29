@@ -466,3 +466,8 @@ if(WIN32 AND MSVC AND BUILD_PLAYERBOTS)
   set_tests_properties(dungeon_add_priority encounter_dispel PROPERTIES ENVIRONMENT "MANTECH_NATIVE_CORE_ROOT=${PROJECT_SOURCE_DIR}/..")
   set_tests_properties(battleground_assignment_policy battleground_native_banner movement_path_clip uldaman_altar ritual_summon mechanar_policy PROPERTIES TIMEOUT 180)
 endif()
+
+if(WIN32 AND MSVC AND BUILD_PLAYERBOTS)
+  add_test(NAME bot_workload COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/tests/bot_workload.py ${PROJECT_SOURCE_DIR} ${_arch4_playerbots_source} ONE)
+  set_tests_properties(bot_workload PROPERTIES TIMEOUT 120)
+endif()
