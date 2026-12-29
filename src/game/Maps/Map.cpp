@@ -1035,10 +1035,37 @@ void Map::Update(const uint32& t_diff)
     }
 
     bool shouldUpdateBots = urand(0, (uint32)(botUpdateChance * 100)) < 100;
-    const uint32 backgroundBotCadence = std::max<uint32>(1, static_cast<uint32>(std::ceil(botUpdateChance)));
+    const uint32 baseCadence = std::max<uint32>(1, static_cast<uint32>(std::ceil(botUpdateChance)));
     ++m_aiTick;
     static const bool fairTurns = sConfig.GetBoolDefault("Playerbot.MapLocalCadence", true);
     uint32 const phase = fairTurns ? m_aiTick : World::m_worldLoopCounter.load(std::memory_order_relaxed);
+    auto UpdateIdleSpacing = [](uint32 cost, uint32 budget, uint32 cadence, uint32& pressure, uint32& extra)
+    {
+        if (cost > budget)
+            pressure = std::min<uint32>(64, pressure + 1);
+        else if (cost <= budget * 4 / 5 && pressure)
+            --pressure;
+        if (pressure == 64)
+        {
+            extra = std::min<uint32>(extra + 1, cadence / 2);
+            pressure = 32;
+        }
+        else if (!pressure && extra)
+        {
+            --extra;
+            pressure = 32;
+        }
+    };
+    static const bool adaptiveTurns = sConfig.GetBoolDefault("Playerbot.BudgetIdleTurns", true);
+    bool const stagger = sWorld.getConfig(CONFIG_BOOL_PLAYERBOT_STAGGER_BACKGROUND_UPDATES);
+    uint32 const coreCadence = sWorld.getConfig(CONFIG_UINT32_PLAYERBOT_IDLE_CORE_UPDATE_SKIP);
+    uint32 const fullBudget = sWorld.getConfig(CONFIG_UINT32_ADAPTIVE_LOAD_BOT_BUDGET_MS);
+    // Only on unattended continents. A real player, combat, an urgent command
+    // or a group controller must not wait for a background slot.
+    bool const budgetIdle = adaptiveTurns && fairTurns && stagger && !currentHasRealPlayers &&
+        !sPlayerbotAIConfig.disableBotOptimizations && IsContinent() && fullBudget;
+    uint32 const backgroundBotCadence = baseCadence + (budgetIdle ? std::min(baseCadence / 2, m_extraSpacing) : 0);
+    uint32 const batchStamp = WorldTimer::getMSTime();
     m_idleBotDueUpdates.clear();
     m_idleBotDispatchUpdates.clear();
     uint32 const minimalTimerAdvance = std::min<uint32>(t_diff, sWorld.getConfig(CONFIG_UINT32_MAP_IDLE_BOT_MAX_TIMER_ADVANCE_MS));
@@ -1053,12 +1080,16 @@ void Map::Update(const uint32& t_diff)
             ++performancePlayerCount;
 #ifdef ENABLE_PLAYERBOTS
             const bool isPlayerbot = plr->GetPlayerbotAI() && !plr->GetPlayerbotAI()->IsRealPlayer();
+            BotTurn* turn = nullptr;
             if (isPlayerbot)
+            {
                 ++performanceBotCount;
+                turn = &m_botTurns.try_emplace(plr->GetGUIDLow(), m_aiTick).first->second;
+            }
 
             // Determine if the individual bot should update
             bool shouldUpdateBot = shouldUpdateBots;
-            if (isPlayerbot && sWorld.getConfig(CONFIG_BOOL_PLAYERBOT_STAGGER_BACKGROUND_UPDATES))
+            if (isPlayerbot && stagger)
             {
                 // Stagger in map turns. An even divisor with an even world step used to skip
                 // half the GUIDs until timing changed. Bound delays across cadence changes.
@@ -1066,7 +1097,7 @@ void Map::Update(const uint32& t_diff)
             }
 
             // Real players should update always (it will update alt bots)
-            if (!plr->GetPlayerbotAI() || plr->GetPlayerbotAI()->IsRealPlayer())
+            if (!isPlayerbot)
             {
                 shouldUpdateBot = true;
                 hasRealPlayers = true;
@@ -1104,18 +1135,22 @@ void Map::Update(const uint32& t_diff)
                 }
             }
 
-            if (isPlayerbot && sWorld.getConfig(CONFIG_BOOL_PLAYERBOT_STAGGER_BACKGROUND_UPDATES))
+            if (isPlayerbot && stagger)
             {
-                auto const entry = m_lastFullTick.try_emplace(plr->GetGUIDLow(), m_aiTick);
-                uint32 const gap = m_aiTick - entry.first->second;
-                if (!shouldUpdateBot && fairTurns && gap >= 2u * backgroundBotCadence)
+                if (!shouldUpdateBot && plr->GetPlayerbotAI()->HasUrgentCommand())
+                {
+                    shouldUpdateBot = true;
+                    ++m_urgentTurns;
+                }
+                uint32 const gap = m_aiTick - turn->lastFull;
+                if (!shouldUpdateBot && fairTurns && gap >= 2u * baseCadence)
                 {
                     shouldUpdateBot = true;
                     ++m_lateTurns;
                 }
                 if (shouldUpdateBot)
                 {
-                    entry.first->second = m_aiTick;
+                    turn->lastFull = m_aiTick;
                     ++m_fullTurns;
                     if (gap == 1) ++m_promotedTurns;
                     m_peakFullGap = std::max(m_peakFullGap, gap);
@@ -1132,50 +1167,35 @@ void Map::Update(const uint32& t_diff)
 #ifdef ENABLE_PLAYERBOTS
             const bool minimalBotUpdate = !sPlayerbotAIConfig.disableBotOptimizations && !shouldUpdateBot;
             uint32 coreUpdateDiff = t_diff;
-            bool runCoreUpdate = true;
-            if (isPlayerbot)
-            {
-                uint32 const idleCoreCadence = sWorld.getConfig(CONFIG_UINT32_PLAYERBOT_IDLE_CORE_UPDATE_SKIP);
-                uint32 const guid = plr->GetGUIDLow();
-                if (minimalBotUpdate && idleCoreCadence > 1)
-                {
-                    m_idleBotCoreDiff[guid] += t_diff;
-                    uint32& ticks = m_idleBotCoreTicks[guid];
-                    ++ticks;
-                    if (ticks < idleCoreCadence)
-                        runCoreUpdate = false;
-                    else
-                    {
-                        coreUpdateDiff = m_idleBotCoreDiff[guid];
-                        m_idleBotCoreDiff.erase(guid);
-                        m_idleBotCoreTicks.erase(guid);
-                    }
-                }
-                else
-                {
-                    auto accumulated = m_idleBotCoreDiff.find(guid);
-                    if (accumulated != m_idleBotCoreDiff.end())
-                    {
-                        coreUpdateDiff += accumulated->second;
-                        m_idleBotCoreDiff.erase(accumulated);
-                        m_idleBotCoreTicks.erase(guid);
-                    }
-                }
-            }
-
+            bool const runCoreUpdate = !turn || turn->AdvanceCore(t_diff, coreCadence, minimalBotUpdate, coreUpdateDiff);
+            bool const queueMinimal = minimalBotUpdate && sMapMgr.GetIdleBotUpdater().activated();
+            if (turn && !queueMinimal)
+                turn->due = 0;
             if (runCoreUpdate)
+            {
                 plr->Update(coreUpdateDiff);
+                // A transfer can erase the resident timer during the core update.
+                if (isPlayerbot && (!plr->IsInWorld() || plr->GetMap() != this || !plr->GetPlayerbotAI()))
+                    continue;
+            }
 
             // The adaptive budget must keep measuring bot cost even when verbose
             // performance logging is disabled.
             const uint32 performanceBotStart = isPlayerbot ? WorldTimer::getMSTime() : 0;
-            if (minimalBotUpdate && sMapMgr.GetIdleBotUpdater().activated())
+            if (queueMinimal)
             {
                 if (plr->GetPlayerbotAI()->AdvanceMinimalUpdateDelay(minimalTimerAdvance))
                 {
-                    uint32& dueSinceMs = m_idleBotFirstDueMs[plr->GetGUIDLow()];
+                    if (runCoreUpdate)
+                    {
+                        auto state = m_botTurns.find(plr->GetGUIDLow());
+                        if (state == m_botTurns.end())
+                            continue;
+                        turn = &state->second;
+                    }
+                    uint32& dueSinceMs = turn->due;
                     if (!dueSinceMs)
-                        dueSinceMs = WorldTimer::getMSTime();
+                        dueSinceMs = batchStamp;
                     m_idleBotDueUpdates.push_back({plr, minimalTimerAdvance, GetId(), GetInstanceId(),
                         plr->GetPlayerbotAI()->GetTransitionGeneration(), dueSinceMs});
                 }
@@ -1185,12 +1205,10 @@ void Map::Update(const uint32& t_diff)
             }
             else if (sPlayerbotAIConfig.disableBotOptimizations)
             {
-                m_idleBotFirstDueMs.erase(plr->GetGUIDLow());
                 plr->UpdateAI(t_diff, false);
             }
             else
             {
-                m_idleBotFirstDueMs.erase(plr->GetGUIDLow());
                 plr->UpdateAI(t_diff, !shouldUpdateBot);
             }
 
@@ -1218,6 +1236,17 @@ void Map::Update(const uint32& t_diff)
     }
 
 #ifdef ENABLE_PLAYERBOTS
+    m_peakCoreWork = std::max(m_peakCoreWork, WorldTimer::getMSTimeDiff(batchStamp, WorldTimer::getMSTime()));
+    m_peakFullWork = std::max(m_peakFullWork, performanceBotElapsed);
+    // Integrate load over many turns, with hysteresis. A single slow spell
+    // cannot throttle the map. Never change combat, BG or core timer cadence.
+    if (budgetIdle)
+    {
+        UpdateIdleSpacing(performanceBotElapsed, fullBudget, baseCadence, m_idlePressure, m_extraSpacing);
+    }
+    else
+        m_idlePressure = m_extraSpacing = 0;
+
     performanceDueMinimalBotUpdates = static_cast<uint32>(m_idleBotDueUpdates.size());
     if (!m_idleBotDueUpdates.empty())
     {
@@ -1257,7 +1286,7 @@ void Map::Update(const uint32& t_diff)
             if (WorldTimer::getMSTimeDiff(request.dueSinceMs, now) < maxDeferralMs)
                 continue;
             m_idleBotDispatchUpdates.push_back(request);
-            m_idleBotFirstDueMs.erase(request.player->GetGUIDLow());
+            if (auto state = m_botTurns.find(request.player->GetGUIDLow()); state != m_botTurns.end()) state->second.due = 0;
         }
         size_t regularScanned = 0;
         while (m_idleBotDispatchUpdates.size() < dispatchCount && regularScanned < dueCount)
@@ -1267,7 +1296,7 @@ void Map::Update(const uint32& t_diff)
             if (WorldTimer::getMSTimeDiff(request.dueSinceMs, now) >= maxDeferralMs)
                 continue;
             m_idleBotDispatchUpdates.push_back(request);
-            m_idleBotFirstDueMs.erase(request.player->GetGUIDLow());
+            if (auto state = m_botTurns.find(request.player->GetGUIDLow()); state != m_botTurns.end()) state->second.due = 0;
         }
         m_idleBotRoundRobinCursor = (m_idleBotRoundRobinCursor + std::max<size_t>(1, regularScanned)) % dueCount;
         performanceMinimalBotUpdates += static_cast<uint32>(dispatchCount);
@@ -1300,9 +1329,10 @@ void Map::Update(const uint32& t_diff)
         if (!m_aiWindow) m_aiWindow = now;
         if (WorldTimer::getMSTimeDiff(m_aiWindow, now) >= 60000)
         {
-            sLog.outPerformance("BOT_MAP_WINDOW map=%u instance=%u tick=%u cadence=%u full=%u consecutive=%u catchups=%u max_gap_ticks=%u max_due_ms=%u idle_wait_max_ms=%u budget_pct=%u",
+            sLog.outPerformance("BOT_MAP_WINDOW map=%u instance=%u tick=%u cadence=%u full=%u consecutive=%u catchups=%u max_gap_ticks=%u max_due_ms=%u idle_wait_max_ms=%u budget_pct=%u full_peak_ms=%u pass_peak_ms=%u extra_ticks=%u urgent=%u",
                 GetId(), GetInstanceId(), m_aiTick, backgroundBotCadence, m_fullTurns, m_promotedTurns, m_lateTurns,
-                m_peakFullGap, m_peakDueAge, m_peakIdleWait, m_backgroundBotBudgetPercent);
+                m_peakFullGap, m_peakDueAge, m_peakIdleWait, m_backgroundBotBudgetPercent, m_peakFullWork, m_peakCoreWork, m_extraSpacing, m_urgentTurns);
+            m_peakFullWork = m_peakCoreWork = m_urgentTurns = 0;
             m_aiWindow = now;
             m_fullTurns = m_promotedTurns = m_lateTurns = m_peakFullGap = m_peakDueAge = m_peakIdleWait = 0;
         }
@@ -1742,10 +1772,7 @@ void Map::ResendLootRollsTo(Player const* player)
 void Map::Remove(Player* player, bool remove)
 {
 #ifdef ENABLE_PLAYERBOTS
-    m_idleBotCoreDiff.erase(player->GetGUIDLow());
-    m_idleBotCoreTicks.erase(player->GetGUIDLow());
-    m_idleBotFirstDueMs.erase(player->GetGUIDLow());
-    m_lastFullTick.erase(player->GetGUIDLow());
+    m_botTurns.erase(player->GetGUIDLow());
 #endif
 
     if (i_data)

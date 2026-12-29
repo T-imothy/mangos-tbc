@@ -24,7 +24,7 @@ assert login.index('owner->OnBotLogin(bot)')<login.index('botSession.release()')
 assert 'std::unique_ptr<PlayerbotLoginQueryHolder>' in login and 'masterSession && masterSession->GetPlayer()' in login
 assert 'bot->GetGuildId() && bot->GetGuildId() ==' in login
 maps=read(core/'src/game/Maps/Map.cpp')
-assert 'fairTurns ? m_aiTick' in maps and 'm_lastFullTick.erase(player->GetGUIDLow())' in maps
+assert 'fairTurns ? m_aiTick' in maps and 'm_botTurns.erase(player->GetGUIDLow())' in maps
 assert 'plr->InBattleGroundQueue() || plr->InBattleGround()' in maps
 formula=re.search(r'shouldUpdateBot = (\(\(phase .*?);',maps)[1].replace('plr->GetGUIDLow()', 'guid')
 timers=read(bots/'RandomPlayerbotMgr.cpp').split('uint32 RandomPlayerbotMgr::SetEventValue(',1)[1].split('\n}',1)[0]

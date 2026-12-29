@@ -442,7 +442,7 @@ class Map : public GridRefManager<NGridType>
         uint32 GetActiveNonPlayerCount() const { return static_cast<uint32>(m_activeNonPlayers.size()); }
 #ifdef ENABLE_PLAYERBOTS
         uint64 GetIdleBotSchedulerCapacity() const { return m_idleBotDueUpdates.capacity() + m_idleBotDispatchUpdates.capacity(); }
-        uint64 GetIdleBotCoreTimerEntries() const { return m_idleBotCoreDiff.size() + m_idleBotCoreTicks.size() + m_idleBotFirstDueMs.size(); }
+        uint64 GetIdleBotCoreTimerEntries() const { return m_botTurns.size(); }
         void GetPlayerbotAIObjectStats(uint64& aiObjects, uint64& strategies, uint64& actions, uint64& triggers, uint64& values);
 #endif
 
@@ -644,9 +644,25 @@ class Map : public GridRefManager<NGridType>
         std::vector<uint32> m_activeZones;
         uint32 m_activeZonesTimer;
         bool hasRealPlayers;
-        std::unordered_map<uint32, uint32> m_idleBotCoreDiff;
-        std::unordered_map<uint32, uint32> m_idleBotCoreTicks;
-        std::unordered_map<uint32, uint32> m_idleBotFirstDueMs;
+        // Per map, per resident bot. Avoid four timer tables and allocation churn
+        // every time an idle character receives a core update.
+        struct BotTurn
+        {
+            uint32 lastFull, elapsed = 0, skipped = 0, due = 0;
+            explicit BotTurn(uint32 tick) : lastFull(tick) {}
+            bool AdvanceCore(uint32 diff, uint32 cadence, bool minimal, uint32& elapsedOut)
+            {
+                elapsed += diff;
+                if (minimal && ++skipped < cadence)
+                    return false;
+                elapsedOut = elapsed;
+                elapsed = skipped = 0;
+                return true;
+            }
+        };
+        std::unordered_map<uint32, BotTurn> m_botTurns;
+        uint32 m_idlePressure = 0, m_peakFullWork = 0, m_peakCoreWork = 0;
+        uint32 m_urgentTurns = 0, m_extraSpacing = 0;
         std::vector<IdleBotAIUpdateRequest> m_idleBotDueUpdates;
         std::vector<IdleBotAIUpdateRequest> m_idleBotDispatchUpdates;
         size_t m_idleBotRoundRobinCursor;
@@ -654,7 +670,6 @@ class Map : public GridRefManager<NGridType>
         uint32 m_aiTick = 0;
         uint32 m_aiWindow = 0, m_peakIdleWait = 0, m_peakFullGap = 0, m_peakDueAge = 0;
         uint32 m_fullTurns = 0, m_lateTurns = 0, m_promotedTurns = 0;
-        std::unordered_map<uint32, uint32> m_lastFullTick;
         uint32 m_backgroundBotBudgetPercent = 100;
         uint32 m_backgroundBotRecoveryStreak = 0;
 #endif

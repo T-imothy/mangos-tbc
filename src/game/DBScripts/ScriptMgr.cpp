@@ -1408,8 +1408,36 @@ bool ScriptAction::GetScriptCommandObject(const ObjectGuid guid, bool includeIte
 }
 
 /// Select source and target for a script command
-/// Returns false if an error happened
-std::pair<bool, bool> ScriptAction::GetScriptProcessTargets(WorldObject* originalSource, WorldObject* originalTarget, std::vector<WorldObject*>& finalSources, std::vector<WorldObject*>& finalTargets) const
+namespace
+{
+    enum class PartnerRecovery { Unexpected, Patrol, Engineer, Geologist, AlreadyGone };
+
+    constexpr PartnerRecovery MissingPartner(uint32 table, uint32 id, uint32 command,
+        uint32 actor, uint32 buddy, uint32 radius)
+    {
+        if (table == SCRIPT_TYPE_CREATURE_MOVEMENT && id == 2105101 && actor == 21051 &&
+            command == SCRIPT_COMMAND_DESPAWN_SELF && buddy == 21025 && radius == 10)
+            return PartnerRecovery::AlreadyGone;
+        if (table != SCRIPT_TYPE_RELAY)
+            return PartnerRecovery::Unexpected;
+        if ((actor == 19453 || actor == 19635) && buddy == 18853 && radius == 20 &&
+            ((id == 18020 && command == SCRIPT_COMMAND_MOVE_DYNAMIC) ||
+            (id == 18021 && (command == SCRIPT_COMMAND_EMOTE || command == SCRIPT_COMMAND_STAND_STATE ||
+                             command == SCRIPT_COMMAND_SET_FACING))))
+            return PartnerRecovery::Patrol;
+        if (command == SCRIPT_COMMAND_MOVE_DYNAMIC)
+        {
+            if ((id == 18035 || id == 18037) && (actor == 18852 || actor == 18857) && buddy == 19483 && radius == 20)
+                return PartnerRecovery::Engineer;
+            if (id == 18040 && actor == 19779 && buddy == 19439 && radius == 10)
+                return PartnerRecovery::Geologist;
+        }
+        return PartnerRecovery::Unexpected;
+    }
+}
+
+// endSequence cancels pending steps for this exact source, target and script.
+std::pair<bool, bool> ScriptAction::GetScriptProcessTargets(WorldObject* originalSource, WorldObject* originalTarget, std::vector<WorldObject*>& finalSources, std::vector<WorldObject*>& finalTargets, bool& endSequence) const
 {
     std::vector<WorldObject*> buddies;
 
@@ -1669,6 +1697,37 @@ std::pair<bool, bool> ScriptAction::GetScriptProcessTargets(WorldObject* origina
 
             if (buddies.empty() && m_script->command != SCRIPT_COMMAND_TERMINATE_SCRIPT)
             {
+                // These ambient relays reserve an actor, then resolve a nearby partner
+                // again after a delay. Losing it must not strand the actor in phase 0.
+                if (originalSource && originalSource->IsCreature() && originalSource->GetMap() == m_map &&
+                    originalSource->IsInWorld() && m_map->GetId() == 530)
+                {
+                    auto* actor = static_cast<Creature*>(originalSource);
+                    auto const action = MissingPartner(m_scriptType, m_script->id, m_script->command,
+                        actor->GetEntry(), m_script->buddyEntry, m_script->searchRadiusOrGuid);
+                    if (action != PartnerRecovery::Unexpected)
+                    {
+                        // Orb01 cleanup runs four times. An absent orb is already gone.
+                        if (action == PartnerRecovery::AlreadyGone)
+                            return { false, false };
+                        endSequence = true;
+                        if (actor->IsAlive())
+                        {
+                            if (action == PartnerRecovery::Patrol)
+                                actor->GetMotionMaster()->UnpauseWaypoints();
+                            else if (action == PartnerRecovery::Engineer && !actor->IsInCombat())
+                            {
+                                // The existing completion relay restores phase, movement and activity.
+                                m_map->ScriptsStart(SCRIPT_TYPE_RELAY, 18039, actor, actor);
+                                return { false, false };
+                            }
+                            else if (actor->AI())
+                                actor->AI()->SendAIEvent(AI_EVENT_CUSTOM_EVENTAI_B, nullptr, actor, 0);
+                        }
+                        actor->SetActiveObjectState(false);
+                        return { false, false };
+                    }
+                }
                 uint32 suppressed = 0, windowMs = 0;
                 if (ShouldReportDbScriptWarning(MakeDbScriptWarningKey(m_table, m_script->id, m_script->command, m_script->buddyEntry, 2), suppressed, windowMs))
                     sLog.outErrorDb(" DB-SCRIPTS: Process table `%s` id %u, command %u has buddy %u not found in range %u of searcher %s (data-flags %u), skipping. repeat_suppressed=%u window_ms=%u", m_table, m_script->id, m_script->command, m_script->buddyEntry, m_script->searchRadiusOrGuid, origin->GetGuidStr().c_str(), m_script->data_flags, suppressed, windowMs);
@@ -1788,9 +1847,10 @@ bool ScriptAction::HandleScriptStep()
         if (target && target->isType(TYPEMASK_WORLDOBJECT))
             targets.push_back(static_cast<WorldObject*>(target));
         bool success;
-        std::tie(success, buddyFound) = GetScriptProcessTargets(dynamic_cast<WorldObject*>(source), dynamic_cast<WorldObject*>(target), sources, targets);
+        bool endSequence = false;
+        std::tie(success, buddyFound) = GetScriptProcessTargets(dynamic_cast<WorldObject*>(source), dynamic_cast<WorldObject*>(target), sources, targets, endSequence);
         if (!success)
-            return false;
+            return endSequence;
 
         if (source && source->isType(TYPEMASK_ITEM))
             itemSource = source;
