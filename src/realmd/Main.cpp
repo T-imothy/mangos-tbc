@@ -261,6 +261,9 @@ int main(int argc, char* argv[])
     // Reserve the listening port first, so that an instance which cannot open it stops before touching the PID file and the database
     // Nobody is accepted before the network threads run
     cm::net::ServerOptions options;
+    options.listen_backlog = std::max(1, sConfig.GetIntDefault("ListenBacklog", 1024));
+    options.connection.global_waiting = std::size_t(std::max(1024, sConfig.GetIntDefault("Network.MaxGlobalPendingWriteKiB", 262144))) * 1024;
+    options.connection.max_waiting = std::size_t(std::max(64, sConfig.GetIntDefault("Network.MaxPendingWriteKiB", 8192))) * 1024;
     options.max_connections = cm::net::allow_many_connections() / 4 * 3; // the others: database, logs
     options.problem = [](std::string_view text) { sLog.outError("Network: %s", std::string(text).c_str()); };
 

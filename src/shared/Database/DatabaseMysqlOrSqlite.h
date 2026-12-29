@@ -31,7 +31,7 @@ class DatabaseMysqlOrSqlite : public Database
 
         /*! hostname;port;username;password;database, or .;socket;username;password;database for a UNIX socket: MySQL or MariaDB.
             Without any ';', the path of a file: SQLite. */
-        bool Initialize(const char* infoString, int nConns = 1, int nWorkers = 1) override;
+        bool Initialize(const char* infoString, int nConns = 1) override;
 
         /*! The same setting, with the whole path of the file when it is SQLite: where Config::FindFile finds it, else beside the settings.
             realmd and mangosd have the same one, wherever they are started. */

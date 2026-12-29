@@ -158,8 +158,10 @@ int Master::Run()
 {
     ///- Reserve the listening ports first, so that an instance which cannot open them stops before touching the PID file and the databases
     cm::net::ServerOptions options;
+    options.listen_backlog = std::max(1, sConfig.GetIntDefault("Network.ListenBacklog", 4096));
+    options.connection.global_waiting = std::size_t(std::max(1024, sConfig.GetIntDefault("Network.MaxGlobalPendingWriteKiB", 262144))) * 1024;
+    options.connection.max_waiting = std::size_t(std::max(64, sConfig.GetIntDefault("Network.MaxPendingWriteKiB", 8192))) * 1024;
     options.connection.max_message = 16 * 1024;             // the client sends 10 KB at most
-    options.connection.max_waiting = 8 * 1024 * 1024;       // for a client that is slow to take the world around it
     options.linger = std::chrono::milliseconds(500);        // a kicked client sees it soon, after the last packet
     options.max_connections = cm::net::allow_many_connections() / 4 * 3; // the others: databases, maps, logs
     options.problem = [](std::string_view text) { sLog.outError("Network: %s", std::string(text).c_str()); };

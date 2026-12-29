@@ -82,3 +82,5 @@ set(CM_BASE_MESSAGE "
   ==================================================================
 ")
 cmake_language(EVAL CODE "cmake_language(DEFER DIRECTORY [[${CMAKE_SOURCE_DIR}]] CALL message [[${CM_BASE_MESSAGE}]])")
+
+include("${CMAKE_SOURCE_DIR}/cmake/ManTechNet.cmake")

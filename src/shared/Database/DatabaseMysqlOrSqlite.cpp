@@ -32,10 +32,10 @@ DatabaseMysqlOrSqlite::~DatabaseMysqlOrSqlite()
     StopServer();
 }
 
-bool DatabaseMysqlOrSqlite::Initialize(const char* infoString, int nConns, int nWorkers)
+bool DatabaseMysqlOrSqlite::Initialize(const char* infoString, int nConns)
 {
     m_sqlite = !strchr(infoString, ';');
-    return Database::Initialize(FindFile(infoString).c_str(), nConns, nWorkers);
+    return Database::Initialize(FindFile(infoString).c_str(), nConns);
 }
 
 std::string DatabaseMysqlOrSqlite::FindFile(std::string const& infoString)
