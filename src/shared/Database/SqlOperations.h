@@ -107,11 +107,17 @@ class SqlResultQueue
     private:
         mutable std::mutex m_mutex;
         std::queue<std::unique_ptr<MaNGOS::IQueryCallback>> m_priorityQueue;
-        std::queue<std::unique_ptr<MaNGOS::IQueryCallback>> m_queue;
+        struct Pending
+        {
+            std::unique_ptr<MaNGOS::IQueryCallback> callback;
+            bool startup;
+        };
+        std::queue<Pending> m_queue;
 
     public:
         void Update(uint32 maxMilliseconds = 0);
-        void Add(MaNGOS::IQueryCallback*, bool highPriority = false);
+        void Add(MaNGOS::IQueryCallback*, bool highPriority = false, bool startup = false);
+        bool TryStartupCallback();
         size_t PendingCount() const;
 };
 
@@ -143,6 +149,9 @@ class SqlQueryHolder
         std::vector<SqlResultPair> m_queries;
     public:
         SqlQueryHolder() {}
+        // Set before handing an eligible holder to its reader. The result
+        // keeps the same FIFO position and does not gain priority.
+        bool startupBot = false;
         virtual ~SqlQueryHolder();
         std::size_t RetainedBytes() const { std::size_t bytes=sizeof(*this)+m_queries.capacity()*sizeof(SqlResultPair); for (auto const& q:m_queries) if (q.first) bytes+=strlen(q.first)+1; return bytes; }
         bool SetQuery(size_t index, const char* sql);

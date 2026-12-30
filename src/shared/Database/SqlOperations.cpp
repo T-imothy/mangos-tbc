@@ -139,7 +139,7 @@ void SqlResultQueue::Update(uint32 maxMilliseconds)
             }
             else
             {
-                callback = std::move(m_queue.front());
+                callback = std::move(m_queue.front().callback);
                 m_queue.pop();
             }
         }
@@ -158,13 +158,33 @@ void SqlResultQueue::Update(uint32 maxMilliseconds)
     }
 }
 
-void SqlResultQueue::Add(MaNGOS::IQueryCallback* callback, bool highPriority)
+bool SqlResultQueue::TryStartupCallback()
+{
+    std::unique_ptr<MaNGOS::IQueryCallback> callback;
+    {
+        std::lock_guard<std::mutex> guard(m_mutex);
+        // Never overtake an unrelated request or delay a priority login.
+        if (!m_priorityQueue.empty() || m_queue.empty() || !m_queue.front().startup)
+            return false;
+        callback = std::move(m_queue.front().callback);
+        m_queue.pop();
+    }
+    const uint32 begin = WorldTimer::getMSTime();
+    callback->Execute();
+    const uint32 elapsed = WorldTimer::getMSTimeDiff(begin, WorldTimer::getMSTime());
+    if (elapsed >= uint32(std::max(1, sConfig.GetIntDefault("PerformanceLog.SlowDbCallbackMs", 50))) &&
+        sConfig.GetBoolDefault("PerformanceLog.Enabled", true))
+        sLog.outPerformance("SLOW_DB_CALLBACK batch=1 elapsed=%u ms remaining=%u startup_extra=1", elapsed, uint32(PendingCount()));
+    return true;
+}
+
+void SqlResultQueue::Add(MaNGOS::IQueryCallback* callback, bool highPriority, bool startup)
 {
     std::lock_guard<std::mutex> guard(m_mutex);
     if (highPriority)
         m_priorityQueue.push(std::unique_ptr<MaNGOS::IQueryCallback>(callback));
     else
-        m_queue.push(std::unique_ptr<MaNGOS::IQueryCallback>(callback));
+        m_queue.push({std::unique_ptr<MaNGOS::IQueryCallback>(callback), startup});
 }
 
 size_t SqlResultQueue::PendingCount() const
@@ -286,7 +306,7 @@ bool SqlQueryHolderEx::Execute(SqlConnection* conn)
     }
 
     /// sync with the caller thread
-    m_queue->Add(m_callback, m_highPriority);
+    m_queue->Add(m_callback, m_highPriority, m_holder->startupBot);
 
     return true;
 }

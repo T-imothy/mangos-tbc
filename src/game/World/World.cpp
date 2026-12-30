@@ -92,6 +92,7 @@
 #include "playerbot/PlayerbotAIConfig.h"
 #include "playerbot/PlayerbotAI.h"
 #include "playerbot/RandomPlayerbotMgr.h"
+#include "playerbot/BotLoginWork.h"
 #include "playerbot/BotRecruitment.h"
 #include "playerbot/RandomItemMgr.h"
 #include "playerbot/TravelMgr.h"
@@ -1896,6 +1897,10 @@ void World::Update(uint32 diff)
         Player::DeleteOldCharacters();
     }
 
+#ifdef ENABLE_PLAYERBOTS
+    // Drain even when normal scheduling has resumed, before the next batch.
+    sRandomPlayerbotMgr.DrainStartupChannels();
+#endif
     // execute callbacks from sql queries that were queued recently
     UpdateResultQueue();
 
@@ -1936,6 +1941,40 @@ void World::Update(uint32 diff)
 
     // cleanup unused GridMap objects as well as VMaps
     sTerrainMgr.Update(diff);
+
+#ifdef ENABLE_PLAYERBOTS
+    {
+        auto& startup = BotLoginWork::state();
+        if (startup.filling || startup.metrics.count || startup.metrics.joined || startup.metrics.skipped)
+        {
+            static const uint32 spareMs = uint32(std::clamp(sConfig.GetIntDefault("Playerbot.StartupSpareMs", 24), 0, 32));
+            auto elapsed = [performanceWorldStart]() { return uint32(WorldTimer::getMSTimeDiff(performanceWorldStart, WorldTimer::getMSTime())); };
+            auto eligible = [&]() {
+                return startup.eligible(GetUptime(), GetActiveAndQueuedSessionCount(), IsStopped() || IsShutdowning()) &&
+                    sRandomPlayerbotMgr.GetPlayers().empty();
+            };
+            auto& m = startup.metrics;
+            m.extra += BotLoginWork::spare(spareMs, elapsed, eligible, []() { return CharacterDatabase.TryBotStartupCallback(); });
+            const uint32 now = WorldTimer::getMSTime();
+            if (!startup.lastReport) startup.lastReport = now;
+            if ((m.count || m.joined || m.skipped) &&
+                (m.count >= 256 || uint32(now - startup.lastReport) >= 15000 || (!startup.filling && startup.channels.empty())))
+            {
+                if (performanceLogging)
+                {
+                    auto avg = [&](uint64 value) { return m.count ? uint32(value / m.count) : 0u; };
+                    sLog.outPerformance("BOT_LOGIN_COST bots=%u extra=%u slow=%u peak_us=%u avg_us=%u wait_us=%u load_us=%u before_map_us=%u map_us=%u after_map_us=%u roster_us=%u ai_us=%u strategies_us=%u finish_us=%u fallback=%u deferred=%u joined=%u skipped=%u chat_us=%llu pending_chat=%u queued=%u",
+                        m.count, m.extra, m.slow, m.peak, avg(m.total), avg(m.wait), avg(m.load), avg(m.beforeMap),
+                        avg(m.map), avg(m.afterMap), avg(m.roster), avg(m.ai), avg(m.strategies), avg(m.finish), m.fallback,
+                        m.deferred, m.joined, m.skipped, static_cast<unsigned long long>(m.chat),
+                        uint32(startup.channels.size()), uint32(CharacterDatabase.GetPendingResultCount()));
+                }
+                startup.lastReport = now;
+                m = {};
+            }
+        }
+    }
+#endif
 
     const uint32 performanceTotalElapsed = WorldTimer::getMSTimeDiff(performanceWorldStart, WorldTimer::getMSTime());
 

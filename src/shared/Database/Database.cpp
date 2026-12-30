@@ -227,6 +227,11 @@ void Database::ProcessResultQueue(uint32 maxMilliseconds)
         m_pResultQueue->Update(maxMilliseconds);
 }
 
+bool Database::TryBotStartupCallback()
+{
+    return m_pResultQueue && m_pResultQueue->TryStartupCallback();
+}
+
 size_t Database::GetPendingResultCount() const
 {
     return m_pResultQueue ? m_pResultQueue->PendingCount() : 0;

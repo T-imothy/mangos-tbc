@@ -43,6 +43,8 @@
 
 #ifdef ENABLE_PLAYERBOTS
 #include "playerbot/playerbot.h"
+#include "playerbot/BotLoginWork.h"
+#include "Config/Config.h"
 #include <unordered_set>
 #include <mutex>
 #include "playerbot/PlayerbotAIConfig.h"
@@ -68,6 +70,9 @@ class LoginQueryHolder : public SqlQueryHolder
             : m_accountId(accountId), m_guid(guid) { }
         ObjectGuid GetGuid() const { return m_guid; }
         uint32 GetAccountId() const { return m_accountId; }
+#ifdef ENABLE_PLAYERBOTS
+        BotLoginWork::Sample* timing = nullptr; // scoped to the synchronous login only
+#endif
         bool Initialize();
 };
 
@@ -93,6 +98,7 @@ public:
 
 public:
     uint32 GetMasterAccountId() const { return masterAccountId; }
+    BotLoginWork::Clock::time_point submitted;
     // Transport changes maps by posting to the destination map. Between
     // removal and delivery neither map owns the ship. Defer only a known
     // cross-continent ship, never an elevator, dungeon or missing template.
@@ -168,6 +174,17 @@ void PlayerbotHolder::AddPlayerBot(uint32 playerGuid, uint32 masterAccount)
     }
     bool const startup = cold && !masterAccount && this == &sRandomPlayerbotMgr &&
         sPlayerbotAIConfig.IsInRandomAccountList(accountId);
+    if (startup)
+    {
+        holder->startupBot = true;
+        holder->submitted = BotLoginWork::Clock::now();
+        // The existing social list is the other direction. EXISTS returns a
+        // row for both outcomes, so a missing result can safely fall back.
+        holder->SetSize(MAX_PLAYER_LOGIN_QUERY + 1);
+        holder->SetPQuery(MAX_PLAYER_LOGIN_QUERY,
+            "SELECT EXISTS(SELECT 1 FROM character_social WHERE flags='%u' AND friend='%u')",
+            uint32(SOCIAL_FLAG_FRIEND), playerGuid);
+    }
     auto* receiver = static_cast<PlayerbotHolder*>(&sRandomPlayerbotMgr);
     bool const queued = startup
         ? CharacterDatabase.DelayBotStartupHolder(receiver, &PlayerbotHolder::HandlePlayerBotLoginCallback, holder)
@@ -205,7 +222,17 @@ void PlayerbotHolder::HandlePlayerBotLoginCallback(QueryResult* dummy, SqlQueryH
 
     uint32 guid = lqh->GetGuid().GetRawValue();
 
+    BotLoginWork::Sample sample;
+    const bool initial = lqh->startupBot;
+    if (initial)
+    {
+        sample.wait = BotLoginWork::micros(lqh->submitted, sample.started);
+        if (auto social = lqh->GetResult(MAX_PLAYER_LOGIN_QUERY))
+            sample.friendState = social->Fetch()[0].GetUInt32() ? 1 : 0;
+        lqh->timing = &sample;
+    }
     botSession->HandlePlayerLogin(lqh.release()); // Takes ownership, including load failures.
+    if (initial) sample.mark(sample.afterMap);
 
     Player* bot = botSession->GetPlayer();
     if (!bot)
@@ -241,8 +268,29 @@ void PlayerbotHolder::HandlePlayerBotLoginCallback(QueryResult* dummy, SqlQueryH
 
     if (allowed)
     {
-        sRandomPlayerbotMgr.OnPlayerLogin(bot);
-        owner->OnBotLogin(bot);
+        sRandomPlayerbotMgr.OnPlayerLogin(bot, initial);
+        if (initial)
+        {
+            auto& work = BotLoginWork::state();
+            sample.mark(sample.roster);
+            sample.defer = work.eligible(sWorld.GetUptime(), sWorld.GetActiveAndQueuedSessionCount(),
+                sWorld.IsStopped() || sWorld.IsShutdowning());
+            owner->OnBotLogin(bot, &sample);
+            sample.mark(sample.finish);
+            sample.total = BotLoginWork::micros(sample.started, sample.last);
+            work.metrics.add(sample);
+            uint32 now = WorldTimer::getMSTime();
+            if (sample.total >= 50000 && (!work.lastSlow || uint32(now - work.lastSlow) >= 5000) &&
+                sWorld.getConfig(CONFIG_BOOL_PERFORMANCE_LOG_ENABLED))
+            {
+                work.lastSlow = now;
+                sLog.outPerformance("BOT_LOGIN_SLOW map=%u total_us=%u wait_us=%u load_us=%u before_map_us=%u map_us=%u after_map_us=%u roster_us=%u ai_us=%u strategies_us=%u finish_us=%u",
+                    bot->GetMapId(), sample.total, sample.wait, sample.load, sample.beforeMap, sample.map,
+                    sample.afterMap, sample.roster, sample.ai, sample.strategies, sample.finish);
+            }
+        }
+        else
+            owner->OnBotLogin(bot);
         botSession.release(); // Registered bots follow the existing logout path.
         return;
     }
@@ -803,6 +851,9 @@ void WorldSession::HandlePlayerLogin(LoginQueryHolder* holder)
         return;
     }
 
+#ifdef ENABLE_PLAYERBOTS
+    if (holder->timing) holder->timing->mark(holder->timing->load);
+#endif
     m_currentPlayerLevel = pCurrChar->GetLevel();
 
     pCurrChar->GetMotionMaster()->Initialize();
@@ -926,6 +977,9 @@ void WorldSession::HandlePlayerLogin(LoginQueryHolder* holder)
         else if (pCurrChar->GetSession()->GetExpansion() < mapEntry->Expansion())
             lockStatus = AREA_LOCKSTATUS_INSUFFICIENT_EXPANSION;
     }
+#ifdef ENABLE_PLAYERBOTS
+    if (holder->timing) holder->timing->mark(holder->timing->beforeMap);
+#endif
     if (lockStatus != AREA_LOCKSTATUS_OK || !pCurrChar->GetMap()->Add(pCurrChar))
     {
         // normal delayed teleport protection not applied (and this correct) for this case (Player object just created)
@@ -936,6 +990,9 @@ void WorldSession::HandlePlayerLogin(LoginQueryHolder* holder)
             pCurrChar->TeleportToHomebind();
     }
 
+#ifdef ENABLE_PLAYERBOTS
+    if (holder->timing) holder->timing->mark(holder->timing->map);
+#endif
     sObjectAccessor.AddObject(pCurrChar);
     // DEBUG_LOG("Player %s added to Map.",pCurrChar->GetName());
 
