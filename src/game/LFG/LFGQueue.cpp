@@ -68,7 +68,7 @@ void LFGQueue::StartLookingForMore(ObjectGuid playerGuid, LFGPlayerQueueInfo inf
         {
             Player* player = sObjectMgr.GetPlayer(playerGuid);
 
-            if (leaderGuid != playerGuid)
+            if (player && leaderGuid != playerGuid)
             {
                 WorldPacket data(SMSG_LFG_LEADER_IS_LFM);
                 player->GetSession()->SendPacket(data);
@@ -234,7 +234,7 @@ void LFGQueue::TryJoin(ObjectGuid playerGuid, bool initial)
 
     for (auto& queueData : m_queuedPlayers)
     {
-        if (!queueData.second.autoFill)
+        if (!queueData.second.autoFill || queueData.second.team != info.team || queueData.first == playerGuid)
             continue;
 
         // skip not fitting slots
@@ -270,7 +270,7 @@ void LFGQueue::TryFill(ObjectGuid leaderGuid, bool initial)
 
     for (auto& queueData : m_queuedPlayers)
     {
-        if (!queueData.second.autoJoin)
+        if (!queueData.second.autoJoin || queueData.second.team != info.team || queueData.first == leaderGuid || queueData.second.pendingTransfer)
             continue;
 
         // skip not fitting slots
@@ -297,7 +297,9 @@ void LFGQueue::TryFill(ObjectGuid leaderGuid, bool initial)
 
 bool LFGQueue::AddMember(LFGPlayerQueueInfo& info, LFGPlayerQueueInfo& playerInfo, uint32 entry)
 {
-    const bool create = info.members.empty();
+    if (info.team != playerInfo.team || info.leaderGuid == playerInfo.leaderGuid ||
+        playerInfo.pendingTransfer || info.members.size() + info.pendingMembers.size() >= MAX_GROUP_SIZE - 1)
+        return false;
 
     ObjectGuid playerGuid = playerInfo.leaderGuid;
 
@@ -313,7 +315,8 @@ bool LFGQueue::AddMember(LFGPlayerQueueInfo& info, LFGPlayerQueueInfo& playerInf
         Player* leader = sObjectMgr.GetPlayer(leaderGuid);
         Group* grp = leader ? leader->GetGroup() : nullptr;
 
-        if (grp && grp->IsFull())
+        if (!player || !leader || player->GetGroup() || player->GetTeam() != leader->GetTeam() ||
+            (grp && (grp->IsFull() || grp->IsRaidGroup() || !grp->IsLeader(leaderGuid))))
         {
             world->GetLFGQueue().GetMessager().AddMessage([leaderGuid, playerGuid](LFGQueue* queue)
             {
@@ -347,25 +350,18 @@ void LFGQueue::HandlePendingJoin(ObjectGuid playerGuid)
     {
         Player* player = sObjectMgr.GetPlayer(playerGuid);
         Player* leader = sObjectMgr.GetPlayer(leaderGuid);
-        if (!leader)
+        Group* grp = leader ? leader->GetGroup() : nullptr;
+        // An invitation may outlive a logout, promotion or another group join.
+        // Never remove the player from a party they have since joined.
+        if (!player || !leader || player->GetGroup() || player->GetTeam() != leader->GetTeam() ||
+            (grp && (grp->IsFull() || grp->IsRaidGroup() || !grp->IsLeader(leaderGuid))))
         {
-            auto playerString = playerGuid.GetString(); auto leaderString = leaderGuid.GetString();
-            sLog.outError("LFGQueue::HandlePendingJoin failed for guids %s %s due to offline leader", playerString.c_str(), leaderString.c_str());
+            world->GetLFGQueue().GetMessager().AddMessage([leaderGuid, playerGuid](LFGQueue* queue)
+            {
+                queue->RemovePendingJoin(leaderGuid, playerGuid);
+            });
             return;
         }
-
-        if (!player)
-        {
-            auto playerString = playerGuid.GetString(); auto leaderString = leaderGuid.GetString();
-            sLog.outError("LFGQueue::HandlePendingJoin failed for guids %s %s due to offline player", playerString.c_str(), leaderString.c_str());
-            return;
-        }
-
-        Group* grp = leader->GetGroup();
-
-        Group* group = player->GetGroup();
-        if (group && group != grp)
-            group->RemoveMember(player->GetObjectGuid(), 0);
 
         bool created = false;
         if (!grp)
@@ -388,7 +384,7 @@ void LFGQueue::HandlePendingJoin(ObjectGuid playerGuid)
             bool result = grp->AddMember(player->GetObjectGuid(), player->GetName());
             MANGOS_ASSERT(result); // should never fail - group was empty
         }
-        else if (group != grp)
+        else
         {
             if (!grp->AddMember(player->GetObjectGuid(), player->GetName()))
             {

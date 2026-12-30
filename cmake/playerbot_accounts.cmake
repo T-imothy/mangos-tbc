@@ -51,7 +51,7 @@ set_source_files_properties("${_account_dir}/RandomPlayerbotFactory.cpp" TARGET_
 file(READ "${playerbots_SOURCE_DIR}/playerbot/RandomPlayerbotMgr.cpp" _account_text)
 string(REPLACE "\r\n" "\n" _account_text "${_account_text}")
 string(SHA256 _account_hash "${_account_text}")
-if(NOT _account_hash STREQUAL "ae7f5bdd88c7c1697e158c1975adc06e0f35a79f14e066b315e1ee53a108664c")
+if(NOT _account_hash STREQUAL "48d1d1626cd68f4a3b3c9afb26f33645764c6bc592e12df96a01d0d4f05feed9")
   message(FATAL_ERROR "Review account index: pinned RandomPlayerbotMgr.cpp changed")
 endif()
 string(REPLACE [==[sPlayerbotAIConfig.randomBotAccounts.push_back(accountId);]==] [==[ManTech::PlayerbotAccountMembership().Append(sPlayerbotAIConfig.randomBotAccounts, accountId);]==] _account_text "${_account_text}")

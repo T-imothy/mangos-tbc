@@ -1410,7 +1410,7 @@ bool ScriptAction::GetScriptCommandObject(const ObjectGuid guid, bool includeIte
 /// Select source and target for a script command
 namespace
 {
-    enum class PartnerRecovery { Unexpected, Patrol, Engineer, Geologist, AlreadyGone };
+    enum class PartnerRecovery { Unexpected, Patrol, Engineer, Geologist, Magister, AlreadyGone };
 
     constexpr PartnerRecovery MissingPartner(uint32 table, uint32 id, uint32 command,
         uint32 actor, uint32 buddy, uint32 radius)
@@ -1420,6 +1420,12 @@ namespace
             return PartnerRecovery::AlreadyGone;
         if (table != SCRIPT_TYPE_RELAY)
             return PartnerRecovery::Unexpected;
+        // EventAI 1885506 reserves phase 0 before starting this conversation.
+        // If the partner goes away, send the same release event as relay 18029.
+        if (id == 18028 && actor == 18855 && buddy == 19643 && radius == 20 &&
+            (command == SCRIPT_COMMAND_SET_ACTIVEOBJECT || command == SCRIPT_COMMAND_PAUSE_WAYPOINTS ||
+             command == SCRIPT_COMMAND_MOVE_DYNAMIC))
+            return PartnerRecovery::Magister;
         if ((actor == 19453 || actor == 19635) && buddy == 18853 && radius == 20 &&
             ((id == 18020 && command == SCRIPT_COMMAND_MOVE_DYNAMIC) ||
             (id == 18021 && (command == SCRIPT_COMMAND_EMOTE || command == SCRIPT_COMMAND_STAND_STATE ||
@@ -1724,7 +1730,9 @@ std::pair<bool, bool> ScriptAction::GetScriptProcessTargets(WorldObject* origina
                             else if (actor->AI())
                                 actor->AI()->SendAIEvent(AI_EVENT_CUSTOM_EVENTAI_B, nullptr, actor, 0);
                         }
-                        actor->SetActiveObjectState(false);
+                        // Only the Astromancer, not the Magister, was made active.
+                        if (action != PartnerRecovery::Magister)
+                            actor->SetActiveObjectState(false);
                         return { false, false };
                     }
                 }

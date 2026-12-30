@@ -73,7 +73,7 @@ void WorldSession::HandleLfmSetAutoFillOpcode(WorldPacket& /*recv_data*/)
                 result = MeetingstoneFailedStatus::MEETINGSTONE_FAIL_RAID_GROUP;
             else if (!_group->IsLeader(_player->GetObjectGuid()))
                 result = MeetingstoneFailedStatus::MEETINGSTONE_FAIL_PARTYLEADER;
-            else
+            else if (_group->IsFull())
                 result = MeetingstoneFailedStatus::MEETINGSTONE_FAIL_FULL_GROUP;
         }
 
@@ -205,30 +205,17 @@ void WorldSession::HandleSetLfmOpcode(WorldPacket& recv_data)
     LFGPlayerQueueInfo info;
 
     ObjectGuid leaderGuid = _player->GetObjectGuid();
-    if (Group* _group = _player->GetGroup())
+    if (Group* group = _player->GetGroup())
     {
-        if (Group* group = _player->GetGroup())
+        if (group->IsBattleGroup() || group->IsRaidGroup() || group->IsFull() || !group->IsLeader(leaderGuid))
         {
-            if (!group->IsBattleGroup() && !group->IsFull() && !group->IsLeader(_player->GetObjectGuid()))
-            {
-                leaderGuid = group->GetLeaderGuid();
-                for (const GroupReference* itr = group->GetFirstMember(); itr; itr = itr->next())
-                {
-                    if (Player* member = itr->getSource())
-                    {
-                        if (!group->IsLeader(member->GetObjectGuid()))
-                        {
-                            info.members.push_back(LFGGroupQueueInfo(member->GetObjectGuid(), member->GetLevel()));
-                        }
-                    }
-                }
-            }
-            else
-            {
-                SendLFGUpdate();
-                return;
-            }
+            SendLFGUpdate();
+            return;
         }
+        for (const GroupReference* itr = group->GetFirstMember(); itr; itr = itr->next())
+            if (Player* member = itr->getSource())
+                if (!group->IsLeader(member->GetObjectGuid()))
+                    info.members.emplace_back(member->GetObjectGuid(), member->GetLevel());
     }
 
     uint16 entry = (data & 0xFFFF);

@@ -22,6 +22,7 @@
 #include "Maps/MapManager.h"
 #include "Maps/MapWorkers.h"
 #include "Entities/Player.h"
+#include "Server/WorldSession.h"
 #include "Grids/GridNotifiers.h"
 #include "Log/Log.h"
 #include "Grids/ObjectGridLoader.h"
@@ -703,18 +704,32 @@ void Map::MessageMapBroadcast(WorldObject const* /*obj*/, WorldPacket const& msg
 
 void Map::MessageMapBroadcastZone(WorldObject const* /*obj*/, WorldPacket const& msg, uint32 zoneId)
 {
-    Map::PlayerList const& pList = GetPlayers();
-    for (const auto& itr : pList)
-        if (itr.getSource()->GetZoneId() == zoneId)
-            itr.getSource()->SendDirectMessage(msg);
+    // A distance sound (e.g. the hourly bells) has no bot consumer.
+    // Check the socket before doing a terrain lookup for every listener.
+    bool const sound = msg.GetOpcode() == SMSG_PLAY_OBJECT_SOUND;
+    for (auto const& itr : GetPlayers())
+    {
+        Player* player = itr.getSource();
+        if (sound && (!player->GetSession() || !player->GetSession()->HasClientSocket()))
+            continue;
+        if (player->GetZoneId() == zoneId)
+            player->SendDirectMessage(msg);
+    }
 }
 
 void Map::MessageMapBroadcastArea(WorldObject const* /*obj*/, WorldPacket const& msg, uint32 areaId)
 {
-    Map::PlayerList const& pList = GetPlayers();
-    for (const auto& itr : pList)
-        if (itr.getSource()->GetAreaId() == areaId)
-            itr.getSource()->SendDirectMessage(msg);
+    // A distance sound (e.g. the hourly bells) has no bot consumer.
+    // Check the socket before doing a terrain lookup for every listener.
+    bool const sound = msg.GetOpcode() == SMSG_PLAY_OBJECT_SOUND;
+    for (auto const& itr : GetPlayers())
+    {
+        Player* player = itr.getSource();
+        if (sound && (!player->GetSession() || !player->GetSession()->HasClientSocket()))
+            continue;
+        if (player->GetAreaId() == areaId)
+            player->SendDirectMessage(msg);
+    }
 }
 
 void Map::ExecuteDistWorker(WorldObject const* obj, float dist, std::function<void(Player*)> const& worker)

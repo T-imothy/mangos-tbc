@@ -23,7 +23,7 @@ if era=='ONE':
     policy=part(s,'enum class PartnerRecovery','\n}\n')
     assert 'return endSequence;' in s and 'AI_EVENT_CUSTOM_EVENTAI_B' in s and 'SCRIPT_TYPE_RELAY, 18039' in s
     recovery=r'''
-    enum {SCRIPT_TYPE_RELAY=9,SCRIPT_TYPE_CREATURE_MOVEMENT=8,SCRIPT_COMMAND_DESPAWN_SELF=18,SCRIPT_COMMAND_MOVE_DYNAMIC=37,SCRIPT_COMMAND_STAND_STATE=28,SCRIPT_COMMAND_EMOTE=1,SCRIPT_COMMAND_SET_FACING=36};
+    enum {SCRIPT_TYPE_RELAY=9,SCRIPT_TYPE_CREATURE_MOVEMENT=8,SCRIPT_COMMAND_DESPAWN_SELF=18,SCRIPT_COMMAND_MOVE_DYNAMIC=37,SCRIPT_COMMAND_STAND_STATE=28,SCRIPT_COMMAND_EMOTE=1,SCRIPT_COMMAND_SET_FACING=36,SCRIPT_COMMAND_SET_ACTIVEOBJECT=21,SCRIPT_COMMAND_PAUSE_WAYPOINTS=32};
 ''' +policy+r'''
     void TestPartners(){
         using R=PartnerRecovery;
@@ -32,6 +32,10 @@ if era=='ONE':
             for(auto cmd:{1,28,36}) assert(MissingPartner(9,18021,cmd,id,18853,20)==R::Patrol);
             assert(MissingPartner(9,18020,37,id,18853,20)==R::Patrol);
         }
+        for (auto cmd : {21,32,37}) assert(MissingPartner(9,18028,cmd,18855,19643,20)==R::Magister);
+        assert(MissingPartner(9,18028,37,18855,19643,10)==R::Unexpected);
+        assert(MissingPartner(9,18028,37,19643,18855,20)==R::Unexpected);
+        assert(MissingPartner(9,18029,37,18855,19643,20)==R::Unexpected);
         assert(MissingPartner(9,18040,37,19779,19439,10)==R::Geologist);
         assert(MissingPartner(9,18037,37,18852,19483,20)==R::Engineer);
         assert(MissingPartner(9,18035,37,18857,19483,20)==R::Engineer);
