@@ -29,6 +29,7 @@ code=r'''
 #include <memory>
 #include <unordered_set>
 #include "BotAreaIndex.h"
+#include "BotRoutes.h"
 using uint32=uint32_t;
 using BotStartup::AreaIndex;
 void terrain()
@@ -59,6 +60,7 @@ void terrain()
     { AreaIndex a(".",7,true); assert(read(0,1,2,24)==24); }
 }
 struct TravelNode {
+    BotStartup::Routes<TravelNode> reach;
     uint32 id=0;
     std::map<TravelNode*,int> links;
     auto* getLinks(){return &links;}
@@ -74,6 +76,26 @@ void routes()
         v[i].id=i;
         for(auto d:{1,3,6,11})v[i].links[&v[(i+d)%v.size()]]=0;
     }
+    std::vector<TravelNode*> vertices;
+    for(auto& node:v)vertices.push_back(&node);
+    auto get=[](TravelNode* n)->auto& {return n->reach;};
+    TravelNode outside;
+    v[0].links[&outside]=1;
+    assert(!BotStartup::Routes<TravelNode>::build(vertices,get));
+    v[0].links.erase(&outside);
+    // A one-way edge into the cycle must not create a return path.
+    outside.links[&v[0]]=1;
+    vertices.push_back(&outside);
+    assert(BotStartup::Routes<TravelNode>::build(vertices,get));
+    for(auto* node:vertices){
+        auto full=node->getNodeMap(false,{},false);
+        assert(full.size()==node->reach.size());
+        for(auto* dest:full)assert(node->reach.contains(dest));
+    }
+    assert(!v[0].reach.contains(&outside)&&outside.reach.contains(&v[0]));
+    outside.reach.erase(&v[0]);assert(!outside.reach.contains(&v[0])&&v[0].reach.contains(&v[0]));
+    outside.reach.clear();assert(outside.reach.empty());
+    outside.reach.populate({&outside});assert(outside.reach.size()==1);
     for(auto& origin:v)for(bool same:{false,true})for(bool important:{false,true}){
         std::vector<TravelNode*> original{&origin},result,ignore{&v[3],&v[4],&v[15]};
         for(size_t i=0;i<original.size();++i){
