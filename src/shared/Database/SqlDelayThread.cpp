@@ -52,7 +52,16 @@ void SqlDelayThread::run()
         if ((loopCounter++) >= pingEveryLoop)
         {
             loopCounter = 0;
-            if (m_dbEngine->IsPrimaryWorker(this)) m_dbEngine->Ping();
+            // Read workers own their connection. The writer must not walk
+            // the startup reader vector while connections are being added,
+            // or wait on a long reader query during the keepalive.
+            if (m_dbEngine->IsPrimaryWorker(this))
+                m_dbEngine->Ping();
+            else
+            {
+                SqlConnection::Lock guard(m_dbConnection);
+                guard->Query("SELECT 1");
+            }
         }
     }
 

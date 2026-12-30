@@ -277,11 +277,6 @@ void Database::Ping()
         SqlConnection::Lock guard(m_pQueryConnections[i]);
         guard->Query(sql);
     }
-    for (auto const& reader : m_botReaders)
-    {
-        SqlConnection::Lock guard(reader.connection);
-        guard->Query(sql);
-    }
 }
 
 bool Database::PExecuteLog(const char* format, ...)
