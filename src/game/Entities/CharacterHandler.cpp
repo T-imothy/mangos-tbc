@@ -43,7 +43,11 @@
 
 #ifdef ENABLE_PLAYERBOTS
 #include "playerbot/playerbot.h"
+#include <unordered_set>
+#include <mutex>
 #include "playerbot/PlayerbotAIConfig.h"
+#include "Entities/Transports.h"
+#include "Maps/MapManager.h"
 #endif
 
 // config option SkipCinematics supported values
@@ -89,6 +93,35 @@ public:
 
 public:
     uint32 GetMasterAccountId() const { return masterAccountId; }
+    // Transport changes maps by posting to the destination map. Between
+    // removal and delivery neither map owns the ship. Defer only a known
+    // cross-continent ship, never an elevator, dungeon or missing template.
+    bool DeferredTransport()
+    {
+        if (transportPasses >= 4) return false;
+        auto character = GetResult(PLAYER_LOGIN_QUERY_LOADFROM);
+        if (!character) return false;
+        // Same transguid column as Player::LoadFromDB. Restore ownership
+        // before any retry or the normal login will lose the character row.
+        uint32 const saved = character->GetFieldCount() > 30 ? character->Fetch()[30].GetUInt32() : 0;
+        SetResult(PLAYER_LOGIN_QUERY_LOADFROM, std::move(character));
+        if (!saved) return false;
+        auto const* route = sTransportMgr.GetTransportTemplate(saved);
+        if (!route || route->inInstance || route->mapsUsed.size() < 2) return false;
+        ObjectGuid const ship(HIGHGUID_MO_TRANSPORT, saved);
+        for (uint32 mapId : route->mapsUsed)
+        {
+            auto const* entry = sMapStore.LookupEntry(mapId);
+            if (!entry || entry->Instanceable()) return false;
+            bool found = false;
+            sMapMgr.DoForAllMapsWithMapId(mapId, [&](Map* map) { if (map->GetTransport(ship)) found = true; });
+            if (found) return false;
+        }
+        ++transportPasses;
+        sLog.outPerformance("BOT_TRANSPORT_WAIT entry=%u pass=%u", saved, transportPasses);
+        return true;
+    }
+    uint32 transportPasses = 0;
     PlayerbotHolder* Resolve(WorldSession* session) const
     {
         if (playerbotHolder == &sRandomPlayerbotMgr)
@@ -123,8 +156,23 @@ void PlayerbotHolder::AddPlayerBot(uint32 playerGuid, uint32 masterAccount)
 
     // A player-owned holder can disappear before the database answers. Bind
     // the long-lived dispatcher and resolve the exact requesting holder on completion.
-    if (!CharacterDatabase.DelayQueryHolder(static_cast<PlayerbotHolder*>(&sRandomPlayerbotMgr),
-            &PlayerbotHolder::HandlePlayerBotLoginCallback, holder))
+    // Never let a second login overtake a pending save. Also remember
+    // player-requested admissions so they cannot be followed by a cold read.
+    bool cold = false;
+    if (sWorld.GetUptime() < 10 * MINUTE)
+    {
+        static std::mutex seenMutex;
+        static std::unordered_set<uint32> seen;
+        std::lock_guard<std::mutex> lock(seenMutex);
+        cold = seen.insert(playerGuid).second;
+    }
+    bool const startup = cold && !masterAccount && this == &sRandomPlayerbotMgr &&
+        sPlayerbotAIConfig.IsInRandomAccountList(accountId);
+    auto* receiver = static_cast<PlayerbotHolder*>(&sRandomPlayerbotMgr);
+    bool const queued = startup
+        ? CharacterDatabase.DelayBotStartupHolder(receiver, &PlayerbotHolder::HandlePlayerBotLoginCallback, holder)
+        : CharacterDatabase.DelayQueryHolder(receiver, &PlayerbotHolder::HandlePlayerBotLoginCallback, holder);
+    if (!queued)
         delete holder;
 }
 
@@ -140,6 +188,17 @@ void PlayerbotHolder::HandlePlayerBotLoginCallback(QueryResult* dummy, SqlQueryH
     PlayerbotHolder* owner = lqh->Resolve(masterSession);
     if (!owner || !sPlayerbotAIConfig.enabled || sObjectMgr.GetPlayer(lqh->GetGuid(), false))
         return;
+    if (lqh->DeferredTransport())
+    {
+        // Copyable message owns the holder until delivery or shutdown.
+        // Re-resolve the controller and recheck duplicate login on delivery.
+        auto waiting = std::make_shared<std::unique_ptr<PlayerbotLoginQueryHolder>>(std::move(lqh));
+        sWorld.GetMessager().AddMessage([waiting](World*)
+        {
+            sRandomPlayerbotMgr.HandlePlayerBotLoginCallback(nullptr, waiting->release());
+        });
+        return;
+    }
     uint32 botAccountId = lqh->GetAccountId();
     std::unique_ptr<WorldSession> botSession(new WorldSession(botAccountId, NULL, SEC_PLAYER, 1, 0, LOCALE_enUS, "", 0, 0, false));
     botSession->SetNoAnticheat();

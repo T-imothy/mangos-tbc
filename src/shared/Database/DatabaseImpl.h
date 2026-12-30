@@ -156,6 +156,18 @@ Database::AsyncPQuery(void (*method)(QueryResult*, ParamType1, ParamType2, Param
 
 template<class Class>
 bool
+Database::DelayBotStartupHolder(Class* object, void (Class::*method)(QueryResult*, SqlQueryHolder*), SqlQueryHolder* holder)
+{
+    if (m_botReaders.empty())
+        return DelayQueryHolder(object, method, holder);
+    ASYNC_DELAYHOLDER_BODY(holder)
+    auto callback = std::bind(method, object, std::placeholders::_1, holder);
+    auto const index = m_nextBotReader.fetch_add(1, std::memory_order_relaxed) % m_botReaders.size();
+    return holder->Execute(new MaNGOS::QueryCallback(std::move(callback)), m_botReaders[index].worker, m_pResultQueue);
+}
+
+template<class Class>
+bool
 Database::DelayQueryHolder(Class* object, void (Class::*method)(QueryResult*, SqlQueryHolder*), SqlQueryHolder* holder)
 {
     ASYNC_DELAYHOLDER_BODY(holder)

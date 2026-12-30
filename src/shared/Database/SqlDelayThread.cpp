@@ -52,7 +52,7 @@ void SqlDelayThread::run()
         if ((loopCounter++) >= pingEveryLoop)
         {
             loopCounter = 0;
-            m_dbEngine->Ping();
+            if (m_dbEngine->IsPrimaryWorker(this)) m_dbEngine->Ping();
         }
     }
 

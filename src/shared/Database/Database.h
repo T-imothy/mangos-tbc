@@ -185,6 +185,12 @@ class Database
         template<class Class>
         // QueryHolder
         bool DelayQueryHolder(Class* object, void (Class::*method)(QueryResult*, SqlQueryHolder*), SqlQueryHolder* holder);
+        // Independent first-login SELECTs only. Never dispatch writes, transactions
+        // or returning players to the startup pool.
+        template<class Class>
+        bool DelayBotStartupHolder(Class* object, void (Class::*method)(QueryResult*, SqlQueryHolder*), SqlQueryHolder* holder);
+        void StartBotReaders(const char* infoString, int count);
+        bool IsPrimaryWorker(SqlDelayThread const* worker) const { return worker == m_threadBody; }
         template<class Class>
         bool DelayQueryHolderPriority(Class* object, void (Class::*method)(QueryResult*, SqlQueryHolder*), SqlQueryHolder* holder);
         template<class Class, typename ParamType1>
@@ -277,6 +283,14 @@ class Database
 
         // only one single DB connection for transactions
         SqlConnection* m_pAsyncConn;
+        struct BotReader
+        {
+            SqlConnection* connection;
+            SqlDelayThread* worker;
+            MaNGOS::Thread* thread;
+        };
+        std::vector<BotReader> m_botReaders;
+        std::atomic_uint m_nextBotReader{0};
 
         SqlResultQueue*     m_pResultQueue;                 ///< Transaction queues from diff. threads
         SqlDelayThread*     m_threadBody;                   ///< Pointer to delay sql executer (owned by m_delayThread)

@@ -25,6 +25,7 @@
 #include <fstream>
 #include <memory>
 #include <cstdarg>
+#include "Log/Log.h"
 
 #define MIN_CONNECTION_POOL_SIZE 1
 #define MAX_CONNECTION_POOL_SIZE 16
@@ -176,8 +177,26 @@ void Database::InitDelayThread()
     m_delayThread = new MaNGOS::Thread(m_threadBody);
 }
 
+void Database::StartBotReaders(const char* infoString, int count)
+{
+    if (!m_botReaders.empty() || count <= 0 || !infoString || !strchr(infoString, ';')) return;
+    count = std::min(count, 6);
+    m_botReaders.reserve(count);
+    for (int i = 0; i < count; ++i)
+    {
+        std::unique_ptr<SqlConnection> conn(CreateConnection());
+        if (!conn->Initialize(infoString)) break;
+        auto* worker = new SqlDelayThread(this, conn.get());
+        auto* thread = new MaNGOS::Thread(worker);
+        m_botReaders.push_back({conn.release(), worker, thread});
+    }
+    sLog.outString("Character database startup readers: %u of %u", uint32(m_botReaders.size()), uint32(count));
+}
+
 void Database::HaltDelayThread()
 {
+    for (auto& reader : m_botReaders) reader.worker->Stop();
+    for (auto& reader : m_botReaders) reader.thread->wait();
     if (!m_threadBody || !m_delayThread) return;
 
     m_threadBody->Stop();                                   // Stop event
@@ -185,6 +204,13 @@ void Database::HaltDelayThread()
     delete m_delayThread;                                   // This also deletes m_threadBody
     m_delayThread = nullptr;
     m_threadBody = nullptr;
+    // All workers, including the ping owner, have stopped. The thread owns its worker.
+    for (auto& reader : m_botReaders)
+    {
+        delete reader.thread;
+        delete reader.connection;
+    }
+    m_botReaders.clear();
 }
 
 void Database::ThreadStart()
@@ -208,7 +234,9 @@ size_t Database::GetPendingResultCount() const
 
 size_t Database::GetPendingAsyncOperationCount() const
 {
-    return m_threadBody ? m_threadBody->PendingCount() : 0;
+    size_t pending = m_threadBody ? m_threadBody->PendingCount() : 0;
+    for (auto const& reader : m_botReaders) pending += reader.worker->PendingCount();
+    return pending;
 }
 
 void Database::escape_string(std::string& str)
@@ -247,6 +275,11 @@ void Database::Ping()
     for (int i = 0; i < m_nQueryConnPoolSize; ++i)
     {
         SqlConnection::Lock guard(m_pQueryConnections[i]);
+        guard->Query(sql);
+    }
+    for (auto const& reader : m_botReaders)
+    {
+        SqlConnection::Lock guard(reader.connection);
         guard->Query(sql);
     }
 }

@@ -186,6 +186,7 @@ boost::asio::awaitable<void> WorldSocket::Run()
     SendPacket(packet);
 
     m_connection->expires_after(AUTH_TIMEOUT);
+    bool firstHeader = true;
 
     while (true)
     {
@@ -206,10 +207,20 @@ boost::asio::awaitable<void> WorldSocket::Run()
 
         if (size < 4 || size > MAX_CLIENT_PACKET_SIZE || cmd >= NUM_MSG_TYPES)
         {
-            sLog.outError("WorldSocket::Run: client %s sent malformed packet size = %u , cmd = %u", GetRemoteEndpoint().c_str(), size, cmd);
+            // Unsolicited bytes arriving on the public port before a first
+            // valid frame are transport rejects. Retain the diagnostic and
+            // disconnect immediately, without opening or reading a body.
+            if (firstHeader)
+            {
+                sLog.outPerformance("WORLD_REJECT stage=first_header size=%u command=%u", size, cmd);
+                DETAIL_LOG("Rejected invalid opening header from %s", GetRemoteEndpoint().c_str());
+            }
+            else
+                sLog.outError("WorldSocket::Run: client %s sent malformed packet size = %u , cmd = %u", GetRemoteEndpoint().c_str(), size, cmd);
             break;
         }
 
+        firstHeader = false;
         auto const body = co_await m_connection->read(size - 4);
         if (!body)
             break;

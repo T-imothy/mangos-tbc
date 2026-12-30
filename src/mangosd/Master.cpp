@@ -505,6 +505,10 @@ bool Master::_StartDB()
         return false;
     }
 
+#ifdef ENABLE_PLAYERBOTS
+    CharacterDatabase.StartBotReaders(dbstring.c_str(), sConfig.GetIntDefault("Playerbot.StartupReaders", 4));
+#endif
+
     if (!CharacterDatabase.CheckRequiredField("character_db_version", REVISION_DB_CHARACTERS))
     {
         ///- Wait for already started DB delay threads to end
