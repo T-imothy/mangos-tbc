@@ -28,6 +28,7 @@
 #include "World/World.h"
 #include "Server/WorldPacket.h"
 #include "Server/WorldSession.h"
+#include "Entities/BotClientView.h"
 #include "UpdateMask.h"
 #include "Skills/SkillDiscovery.h"
 #include "Quests/QuestDef.h"
@@ -19987,12 +19988,16 @@ void Player::GetObjectsNotMetByCameraVisit(GuidVector& guids) const
 
 void Player::WriteViewChanges(UpdateData& data)
 {
+    // Preserve visibility transitions, mover control, and after-create
+    // packets even when the recipient has no socket for update blocks.
+    bool const wire = &data != &m_clientUpdate || NeedsClientBlocks(this);
     for (ObjectGuid const& guid : m_pendingOutOfRange)
     {
         auto itr = m_clientObjects.find(guid);
         if (itr != m_clientObjects.end() && itr->second.state == ClientObjectState::OUT_OF_RANGE_PENDING)
         {
-            data.AddOutOfRangeGUID(guid);
+            if (wire)
+                data.AddOutOfRangeGUID(guid);
             m_clientObjects.erase(itr);
         }
     }
@@ -20019,7 +20024,8 @@ void Player::WriteViewChanges(UpdateData& data)
         for (auto const& creation : creations)
         {
             WorldObject* object = creation.second;
-            object->BuildCreateUpdateBlockForPlayer(data, this);
+            if (wire)
+                object->BuildCreateUpdateBlockForPlayer(data, this);
 
             if (object->IsUnit())
             {
@@ -20030,8 +20036,9 @@ void Player::WriteViewChanges(UpdateData& data)
         }
     }
 
-    for (Item* item : m_pendingItemCreations)
-        item->BuildCreateUpdateBlockForPlayer(data, this);
+    if (wire)
+        for (Item* item : m_pendingItemCreations)
+            item->BuildCreateUpdateBlockForPlayer(data, this);
     m_pendingItemCreations.clear();
 }
 

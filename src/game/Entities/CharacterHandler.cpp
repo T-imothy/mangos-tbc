@@ -279,6 +279,7 @@ void PlayerbotHolder::HandlePlayerBotLoginCallback(QueryResult* dummy, SqlQueryH
             sample.mark(sample.finish);
             sample.total = BotLoginWork::micros(sample.started, sample.last);
             work.metrics.add(sample);
+            work.completed(sample.total);
             uint32 now = WorldTimer::getMSTime();
             if (sample.total >= 50000 && (!work.lastSlow || uint32(now - work.lastSlow) >= 5000) &&
                 sWorld.getConfig(CONFIG_BOOL_PERFORMANCE_LOG_ENABLED))

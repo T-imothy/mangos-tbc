@@ -19,6 +19,8 @@
 #include "Memory/MemoryLedger.h"
 #include "Memory/EntityLedger.h"
 #include "Entities/Object.h"
+#include "Entities/BotClientView.h"
+#include "Server/WorldSession.h"
 #include "Globals/SharedDefines.h"
 #include "Server/WorldPacket.h"
 #include "Server/Opcodes.h"
@@ -213,6 +215,9 @@ void Object::BuildCreateUpdateBlockForPlayer(UpdateData& data, Player* target) c
 
 void Object::ChangedValuesWriter::WriteFor(Player* client)
 {
+    if (!NeedsClientBlocks(client))
+        return;
+
     if (!m_fieldsListed)
     {
         m_fieldsListed = true;

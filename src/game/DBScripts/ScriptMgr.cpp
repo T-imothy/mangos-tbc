@@ -1453,6 +1453,17 @@ namespace
     }
 }
 
+static constexpr bool OptionalSceneStep(uint32 table, uint32 scene, uint32 delay, uint32 command,
+                                        uint32 actor, uint32 guid, uint32 flags)
+{
+    if (table == SCRIPT_TYPE_RELAY && scene == 10140 && actor == 22243 && guid == 78252)
+        return command == SCRIPT_COMMAND_TALK && (delay == 4000 || delay == 301000) && flags == 19;
+    if (table == SCRIPT_TYPE_CREATURE_MOVEMENT && scene == 1686711 && actor == 16867 && guid == 161593 && delay == 18000)
+        return (command == SCRIPT_COMMAND_SET_FACING && flags == 19) ||
+               (command == SCRIPT_COMMAND_SEND_AI_EVENT && flags == 23);
+    return false;
+}
+
 // endSequence cancels pending steps for this exact source, target and script.
 std::pair<bool, bool> ScriptAction::GetScriptProcessTargets(WorldObject* originalSource, WorldObject* originalTarget, std::vector<WorldObject*>& finalSources, std::vector<WorldObject*>& finalTargets, bool& endSequence) const
 {
@@ -1467,6 +1478,20 @@ std::pair<bool, bool> ScriptAction::GetScriptProcessTargets(WorldObject* origina
             {
                 buddy = m_map->GetCreature(m_script->searchRadiusOrGuid);
 
+                // The Arcanist can die during the five-minute slave event.
+                // Only the two speeches are optional. Keep the spell and
+                // EventAI cleanup scheduled. Likewise an ambushed grunt
+                // cannot turn or receive a delayed event, but its partner
+                // must still receive the independent release at 18 seconds.
+                if (buddy && !static_cast<Creature*>(buddy)->IsAlive() &&
+                    !m_script->IsDeadOrDespawnedBuddy() &&
+                    OptionalSceneStep(m_scriptType, m_script->id, m_script->delay, m_script->command,
+                                      buddy->GetEntry(), m_script->searchRadiusOrGuid, m_script->data_flags))
+                {
+                    DETAIL_FILTER_LOG(LOG_FILTER_DB_SCRIPT, "DB-SCRIPTS: optional participant %u died during scene %u, continuing remaining steps.", buddy->GetEntry(), m_script->id);
+                    return { false, false };
+                }
+
                 if (buddy && ((Creature*)buddy)->IsAlive() == m_script->IsDeadOrDespawnedBuddy())
                 {
                     if (m_script->command != SCRIPT_COMMAND_TERMINATE_SCRIPT)
@@ -1474,6 +1499,9 @@ std::pair<bool, bool> ScriptAction::GetScriptProcessTargets(WorldObject* origina
                         sLog.outError(" DB-SCRIPTS: Process table `%s` id %u, command %u has buddy %u by guid %u but buddy is dead, skipping.", m_table, m_script->id, m_script->command, buddy->GetEntry(), m_script->searchRadiusOrGuid);
                         return { false, false };
                     }
+                    // Termination guards must see the same live/dead state
+                    // as the GUID commands they protect.
+                    buddy = nullptr;
                 }
             }
             else
