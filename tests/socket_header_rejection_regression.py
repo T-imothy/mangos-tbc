@@ -15,11 +15,12 @@ code=r'''
 #include <utility>
 constexpr unsigned NUM_MSG_TYPES=1400;
 struct Header{unsigned size,cmd;};struct Socket{bool closed=false;void Close(){closed=true;}std::string GetRemoteEndpoint(){return "127.0.0.1:12345";}};
-struct Log{unsigned reports=0;template<class...T>void outError(const char*,T...){++reports;}}sLog;
-void ReadHeader(Socket*self,Header*header){unsigned size=header->size,cmd=header->cmd;constexpr unsigned MAX_CLIENT_PACKET_SIZE=0x2800;do{__BRANCH__ return;}while(false);self->Close();}
-int main(){for(auto pair:{std::pair<unsigned,unsigned>{3,1},{0,1},{0x2801,1},{10,NUM_MSG_TYPES},{18245,539959380},{5635,32374785},{8,999999}}){
- Socket s;Header h{pair.first,pair.second};unsigned before=sLog.reports;ReadHeader(&s,&h);assert(s.closed&&sLog.reports==before+1);}
- for(auto pair:{std::pair<unsigned,unsigned>{4,0},{0x2800,NUM_MSG_TYPES-1},{10,100}}){Socket s;Header h{pair.first,pair.second};unsigned before=sLog.reports;ReadHeader(&s,&h);assert(!s.closed&&sLog.reports==before);}
+#define DETAIL_LOG(...) ((void)0)
+struct Log{unsigned reports=0,opening=0;template<class...T>void outPerformance(const char*,T...){++opening;++reports;}template<class...T>void outError(const char*,T...){++reports;}}sLog;
+void ReadHeader(Socket*self,Header*header,bool firstHeader){unsigned size=header->size,cmd=header->cmd;constexpr unsigned MAX_CLIENT_PACKET_SIZE=0x2800;do{__BRANCH__ return;}while(false);self->Close();}
+int main(){for(bool opening:{false,true}){for(auto pair:{std::pair<unsigned,unsigned>{3,1},{0,1},{0x2801,1},{10,NUM_MSG_TYPES},{18245,539959380},{5635,32374785},{8,999999}}){
+ Socket s;Header h{pair.first,pair.second};unsigned before=sLog.reports;unsigned prev=sLog.opening;ReadHeader(&s,&h,opening);assert(s.closed&&sLog.reports==before+1&&sLog.opening==prev+unsigned(opening));}
+ for(auto pair:{std::pair<unsigned,unsigned>{4,0},{0x2800,NUM_MSG_TYPES-1},{10,100}}){Socket s;Header h{pair.first,pair.second};unsigned before=sLog.reports;ReadHeader(&s,&h,opening);assert(!s.closed&&sLog.reports==before);}}
  std::cout<<"PASS native invalid-header close, HTTP/TLS rejection, boundary-valid WoW headers preserved\n";}
 '''.replace('__BRANCH__',branch)
 with tempfile.TemporaryDirectory(prefix='mantech-socket-header-') as tmp:

@@ -1412,6 +1412,17 @@ namespace
 {
     enum class PartnerRecovery { Unexpected, Patrol, Engineer, Geologist, Magister, AlreadyGone };
 
+    // The waypoint first checks for a worker (command 31), then waits
+    // two seconds. Reapply that condition to the delayed cast and its
+    // follow-up speech if the worker died or left during the wait.
+    constexpr bool ExpiredWorkerCast(uint32 table, uint32 id, uint32 actor, uint32 buddy,
+        uint32 radius, uint32 spell, uint32 flags)
+    {
+        return table == SCRIPT_TYPE_CREATURE_MOVEMENT && (id == 2145301 || id == 2145302) &&
+            actor == 21453 && buddy == 21455 && radius == 20 && spell == 37067 &&
+            flags == SCRIPT_FLAG_BUDDY_AS_TARGET;
+    }
+
     constexpr PartnerRecovery MissingPartner(uint32 table, uint32 id, uint32 command,
         uint32 actor, uint32 buddy, uint32 radius)
     {
@@ -1709,6 +1720,13 @@ std::pair<bool, bool> ScriptAction::GetScriptProcessTargets(WorldObject* origina
                     originalSource->IsInWorld() && m_map->GetId() == 530)
                 {
                     auto* actor = static_cast<Creature*>(originalSource);
+                    if (m_script->command == SCRIPT_COMMAND_CAST_SPELL &&
+                        ExpiredWorkerCast(m_scriptType, m_script->id, actor->GetEntry(), m_script->buddyEntry,
+                            m_script->searchRadiusOrGuid, m_script->castSpell.spellId, m_script->data_flags))
+                    {
+                        endSequence = true;
+                        return { false, false };
+                    }
                     auto const action = MissingPartner(m_scriptType, m_script->id, m_script->command,
                         actor->GetEntry(), m_script->buddyEntry, m_script->searchRadiusOrGuid);
                     if (action != PartnerRecovery::Unexpected)

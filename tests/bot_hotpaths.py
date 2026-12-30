@@ -23,10 +23,17 @@ if era=='ONE':
     policy=part(s,'enum class PartnerRecovery','\n}\n')
     assert 'return endSequence;' in s and 'AI_EVENT_CUSTOM_EVENTAI_B' in s and 'SCRIPT_TYPE_RELAY, 18039' in s
     recovery=r'''
-    enum {SCRIPT_TYPE_RELAY=9,SCRIPT_TYPE_CREATURE_MOVEMENT=8,SCRIPT_COMMAND_DESPAWN_SELF=18,SCRIPT_COMMAND_MOVE_DYNAMIC=37,SCRIPT_COMMAND_STAND_STATE=28,SCRIPT_COMMAND_EMOTE=1,SCRIPT_COMMAND_SET_FACING=36,SCRIPT_COMMAND_SET_ACTIVEOBJECT=21,SCRIPT_COMMAND_PAUSE_WAYPOINTS=32};
+    enum {SCRIPT_FLAG_BUDDY_AS_TARGET=1,SCRIPT_TYPE_RELAY=9,SCRIPT_TYPE_CREATURE_MOVEMENT=8,SCRIPT_COMMAND_DESPAWN_SELF=18,SCRIPT_COMMAND_MOVE_DYNAMIC=37,SCRIPT_COMMAND_STAND_STATE=28,SCRIPT_COMMAND_EMOTE=1,SCRIPT_COMMAND_SET_FACING=36,SCRIPT_COMMAND_SET_ACTIVEOBJECT=21,SCRIPT_COMMAND_PAUSE_WAYPOINTS=32};
 ''' +policy+r'''
     void TestPartners(){
         using R=PartnerRecovery;
+        for (auto id : {2145301,2145302}) {
+            assert(ExpiredWorkerCast(8,id,21453,21455,20,37067,1));
+            assert(!ExpiredWorkerCast(8,id,21453,21455,20,37068,1));
+            assert(!ExpiredWorkerCast(8,id,21453,21455,30,37067,1));
+            assert(!ExpiredWorkerCast(9,id,21453,21455,20,37067,1));
+            assert(!ExpiredWorkerCast(8,id,21455,21453,20,37067,1));
+        }
         for(auto id : {19453,19635})
         {
             for(auto cmd:{1,28,36}) assert(MissingPartner(9,18021,cmd,id,18853,20)==R::Patrol);
