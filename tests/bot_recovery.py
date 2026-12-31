@@ -13,6 +13,8 @@ assert 'TeleportSafe' not in guard and 'InterruptSpell' not in guard
 assert 'sRandomPlayerbotMgr.GetPlayers().empty()' in read(p/'strategy/actions/ReviveFromCorpseAction.cpp')
 assert 'planned.cleanTempNodes();' in read(p/'TravelNode.cpp')
 assert 'BotBackground::Trip trip(quiet ?' in read(p/'strategy/actions/MoveToTravelTargetAction.cpp')
+native=read(core/'src/game/Loot/LootMgr.cpp').split('void Loot::SendGold(Player* player)',1)[1]
+assert native.index('m_playersLooting.find(player->GetObjectGuid())') < native.index('NotifyMoneyRemoved();')
 loot=read(core/'src/game/Loot/LootHandler.cpp')
 start=loot.index('void WorldSession::HandleLootMoneyOpcode(')
 handler=loot[start:loot.index('\n}',start)+2]
@@ -40,8 +42,8 @@ struct Player {
 };
 struct Loot {
     ObjectGuid id{10};bool opened=true;int calls=0;
-    ObjectGuid GetLootGuid(){return id;}bool IsLootOpenedBy(ObjectGuid who){return opened&&who.v==1;}
-    void SendGold(Player*){++calls;}
+    ObjectGuid GetLootGuid(){return id;}
+    void SendGold(Player* p){if(opened && p->GetObjectGuid().v==1)++calls;}
 };
 struct Manager {Loot* loot=nullptr;Loot* GetLoot(Player*,ObjectGuid={}){return loot;}} sLootMgr;
 struct Logger {int errors=0;void outError(const char*,const char*){++errors;}} sLog;
