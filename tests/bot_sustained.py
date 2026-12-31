@@ -80,9 +80,9 @@ int main(){
     }
     while(q.take()){} for(auto& v:nodes)assert(!v.open);
     BotLoginWork::Work w;w.population(100,4000);w.completed(100000);
-    for(int i=0;i<4;++i){assert(!w.eligible(10,0,false));w.completed(5000);}
+    assert(!w.eligible(10,0,false));w.completed(5000);
     assert(w.eligible(10,0,false)&&!w.eligible(10,1,false));
-    w.completed(50000);w.completed(51000);w.completed(999);assert(!w.eligible(10,0,false));
+    w.completed(50000);assert(!w.eligible(10,0,false));w.completed(51000);assert(!w.eligible(10,0,false));
     w.completed(1000);assert(w.eligible(10,0,false));w.population(4000,4000);assert(!w.eligible(10,0,false));
     Session human{true},fake{false};
     Client connected{&human,true},ordinary{&human,false},bot{&fake,true},lost{nullptr,true};

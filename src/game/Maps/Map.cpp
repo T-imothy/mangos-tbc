@@ -1208,6 +1208,17 @@ void Map::Update(const uint32& t_diff)
                             continue;
                         turn = &state->second;
                     }
+                    // A passive wake must not consume the only opportunity
+                    // for an overdue full decision. Preserve the expired timer
+                    // for the normal staggered slot, always on the map thread.
+                    // No extra slot, no bypass of an outstanding action delay.
+                    if (fairTurns && stagger && IsContinent() &&
+                        plr->GetPlayerbotAI()->HoldDueMinimalTurn(batchStamp))
+                    {
+                        turn->due = 0;
+                        ++performanceSkippedMinimalBotUpdates;
+                        continue;
+                    }
                     uint32& dueSinceMs = turn->due;
                     if (!dueSinceMs)
                         dueSinceMs = batchStamp;
