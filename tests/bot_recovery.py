@@ -13,6 +13,10 @@ assert 'TeleportSafe' not in guard and 'InterruptSpell' not in guard
 assert 'sRandomPlayerbotMgr.GetPlayers().empty()' in read(p/'strategy/actions/ReviveFromCorpseAction.cpp')
 assert 'planned.cleanTempNodes();' in read(p/'TravelNode.cpp')
 assert 'BotBackground::Trip trip(quiet ?' in read(p/'strategy/actions/MoveToTravelTargetAction.cpp')
+loot=read(core/'src/game/Loot/LootHandler.cpp')
+start=loot.index('void WorldSession::HandleLootMoneyOpcode(')
+handler=loot[start:loot.index('\n}',start)+2]
+assert 'packet << guid;\n            ai->QueuePacket(packet);' in read(p/'strategy/actions/LootAction.cpp')
 code=r'''
 #include "BotBackground.h"
 #include "BotDecisionClock.h"
@@ -22,8 +26,44 @@ code=r'''
 #include "Spells/LightningShieldPolicy.h"
 #include "DBScripts/SharthImage.h"
 #endif
+#include <string>
+#define ENABLE_PLAYERBOTS
+#define DEBUG_LOG(...)
+using uint64=uint64_t;
+struct ObjectGuid {uint64 v=0;bool IsEmpty()const{return !v;}bool operator==(ObjectGuid const&)const=default;};
+struct WorldPacket {ObjectGuid guid;size_t size()const{return guid.v?8:0;}void operator>>(ObjectGuid& out){out=guid;}};
+struct Player {
+    bool bot=true; ObjectGuid current{10};
+    bool GetPlayerbotAI(){return bot;} bool isRealPlayer(){return !bot;}
+    ObjectGuid GetLootGuid(){return current;} ObjectGuid GetObjectGuid(){return {1};}
+    std::string GetGuidStr(){return "model";}
+};
+struct Loot {
+    ObjectGuid id{10};bool opened=true;int calls=0;
+    ObjectGuid GetLootGuid(){return id;}bool IsLootOpenedBy(ObjectGuid who){return opened&&who.v==1;}
+    void SendGold(Player*){++calls;}
+};
+struct Manager {Loot* loot=nullptr;Loot* GetLoot(Player*,ObjectGuid={}){return loot;}} sLootMgr;
+struct Logger {int errors=0;void outError(const char*,const char*){++errors;}} sLog;
+struct WorldSession {Player* _player;void HandleLootMoneyOpcode(WorldPacket&);};
+__HANDLER__
+void money(){
+    Loot shared;Player bot;WorldSession s{&bot};WorldPacket delayed{{10}}, direct{};
+    s.HandleLootMoneyOpcode(delayed);assert(!sLog.errors);
+    sLootMgr.loot=&shared;
+    bot.current={20};s.HandleLootMoneyOpcode(delayed);assert(!shared.calls);
+    bot.current={};s.HandleLootMoneyOpcode(delayed);assert(!shared.calls);
+    bot.current={10};shared.opened=false;s.HandleLootMoneyOpcode(delayed);assert(!shared.calls);
+    shared.opened=true;shared.id={11};s.HandleLootMoneyOpcode(delayed);assert(!shared.calls);
+    shared.id={10};s.HandleLootMoneyOpcode(delayed);assert(shared.calls==1);
+    s.HandleLootMoneyOpcode(direct);assert(shared.calls==2);
+    bot.bot=false;s.HandleLootMoneyOpcode(direct);assert(shared.calls==3);
+    sLootMgr.loot=nullptr;s.HandleLootMoneyOpcode(direct);assert(sLog.errors==1);
+}
+
 int main()
 {
+    money();
     using namespace BotBackground;
     using S=Progress::Step;
     using H=BotDecisionClock::Hold;
@@ -86,6 +126,7 @@ int main()
     puts("movement, timers, 4096 staggered reservations, retry and route guards passed");
 }
 '''
+code=code.replace('__HANDLER__',handler)
 with tempfile.TemporaryDirectory() as folder:
     f=Path(folder)
     (f/'recovery.cpp').write_text(code,encoding='utf-8')

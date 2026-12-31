@@ -148,10 +148,10 @@ struct PlayerbotAI{bool master=false;bool HasRealPlayerMaster(){return master;}b
 struct WorldPosition{int map=1;bool valid=true;int getMapId()const{return map;}bool isValid()const{return valid;}};
 struct Event{bool owner=false;bool getOwner(){return owner;}};
 struct Player{
-    bool group=false,bg=false,alive=false,loading=false,real=false,inWorld=true,dungeon=false,transport=false;
+    bool group=false,bg=false,queued=false,alive=false,loading=false,real=false,inWorld=true,dungeon=false,transport=false;
     bool isRealPlayer(){return real;}bool GetGroup(){return group;}bool IsInWorld(){return inWorld;}
     bool IsAlive(){return alive;}bool HasFlag(int,int){return !alive;}
-    bool IsBeingTeleported(){return loading;}bool GetTransport(){return transport;}bool InBattleGround(){return bg;}
+    bool IsBeingTeleported(){return loading;}bool GetTransport(){return transport;}bool InBattleGround(){return bg;}bool InBattleGroundQueue(){return queued;}
     int GetInstanceId(){return 0;}Player* GetMap(){return this;}bool IsDungeon(){return dungeon;}int GetMapId(){return 1;}
 };
 struct Players{std::vector<int> v;auto& GetPlayers(){return v;}}sRandomPlayerbotMgr;
@@ -162,7 +162,7 @@ int main(){
     Player b;PlayerbotAI a;Event e;WorldPosition p;
     auto ok=[&]{return BackgroundGhost(&a,&b,e,p);};
     assert(ok());
-    for(auto f:{&b.group,&b.bg,&b.alive,&b.loading,&b.real,&b.dungeon,&b.transport,&a.master,&e.owner}){
+    for(auto f:{&b.group,&b.bg,&b.queued,&b.alive,&b.loading,&b.real,&b.dungeon,&b.transport,&a.master,&e.owner}){
         *f=true;assert(!ok());*f=false;
     }
     b.inWorld=false;assert(!ok());b.inWorld=true;p.map=0;assert(!ok());p.map=1;

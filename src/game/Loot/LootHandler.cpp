@@ -76,10 +76,27 @@ void WorldSession::HandleAutostoreLootItemOpcode(WorldPacket& recv_data)
     }
 }
 
-void WorldSession::HandleLootMoneyOpcode(WorldPacket& /*recv_data*/)
+void WorldSession::HandleLootMoneyOpcode(WorldPacket& recv_data)
 {
     DEBUG_LOG("WORLD: CMSG_LOOT_MONEY");
 
+#ifdef ENABLE_PLAYERBOTS
+    // Only the internal shared-money queue carries an expected target.
+    // Never resolve a delayed click against a different loot window.
+    if (_player->GetPlayerbotAI() && !_player->isRealPlayer() && recv_data.size() == sizeof(uint64))
+    {
+        ObjectGuid expected;
+        recv_data >> expected;
+        if (expected.IsEmpty() || expected != _player->GetLootGuid())
+            return;
+
+        Loot* queuedLoot = sLootMgr.GetLoot(_player, expected);
+        if (queuedLoot && queuedLoot->GetLootGuid() == expected &&
+            queuedLoot->IsLootOpenedBy(_player->GetObjectGuid()))
+            queuedLoot->SendGold(_player);
+        return;
+    }
+#endif
     Loot* pLoot = sLootMgr.GetLoot(_player);
 
     if (!pLoot)
