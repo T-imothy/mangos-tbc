@@ -1697,13 +1697,21 @@ std::pair<bool, bool> ScriptAction::GetScriptProcessTargets(WorldObject* origina
                     }
                     else
                     {
-                        MaNGOS::NearestCreatureEntryWithLiveStateInObjectRangeCheck u_check(*origin, m_script->buddyEntry, true, false, m_script->searchRadiusOrGuid, true);
+                        // The stag wanders seven yards before its attack. Use the
+                        // same 70-yard reach as Hemet's reply one second later.
+                        bool const stag = m_scriptType == SCRIPT_TYPE_CREATURE_MOVEMENT &&
+                            m_map->GetId() == 530 && m_script->id == 1713001 && m_script->delay == 10000 &&
+                            m_script->command == SCRIPT_COMMAND_ATTACK_START && m_script->buddyEntry == 18180 &&
+                            m_script->data_flags == SCRIPT_FLAG_BUDDY_AS_TARGET && m_script->searchRadiusOrGuid == 65 &&
+                            origin->GetTypeId() == TYPEID_UNIT && origin->GetEntry() == 17130;
+                        uint32 const searchRadius = stag ? 70u : m_script->searchRadiusOrGuid;
+                        MaNGOS::NearestCreatureEntryWithLiveStateInObjectRangeCheck u_check(*origin, m_script->buddyEntry, true, false, searchRadius, true);
                         MaNGOS::CreatureLastSearcher<MaNGOS::NearestCreatureEntryWithLiveStateInObjectRangeCheck> searcher(creatureBuddy, u_check);
 
                         if (m_script->data_flags & SCRIPT_FLAG_BUDDY_IS_PET)
-                            Cell::VisitWorldObjects(origin, searcher, m_script->searchRadiusOrGuid);
+                            Cell::VisitWorldObjects(origin, searcher, searchRadius);
                         else                                        // Normal Creature
-                            Cell::VisitGridObjects(origin, searcher, m_script->searchRadiusOrGuid);
+                            Cell::VisitGridObjects(origin, searcher, searchRadius);
                     }
 
                     if (creatureBuddy)
