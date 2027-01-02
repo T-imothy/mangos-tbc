@@ -632,6 +632,22 @@ AuctionHouseEntry const* AuctionHouseMgr::GetAuctionHouseEntry(Unit* unit)
 
 void AuctionHouseObject::Update()
 {
+    // Only no-bid server stock has neither a recipient nor any sale state.
+    // Commit the matching rows together and keep each IN list bounded.
+    std::string stockIds, itemIds;
+    unsigned pending = 0;
+    auto flushStock = [&]()
+    {
+        if (!pending)
+            return;
+        CharacterDatabase.BeginTransaction();
+        CharacterDatabase.Execute(("DELETE FROM auction WHERE id IN (" + stockIds + ")").c_str());
+        CharacterDatabase.Execute(("DELETE FROM item_instance WHERE guid IN (" + itemIds + ")").c_str());
+        CharacterDatabase.CommitTransaction();
+        stockIds.clear();
+        itemIds.clear();
+        pending = 0;
+    };
     time_t curTime = sWorld.GetGameTime();
     ///- Handle expired auctions
     for (AuctionEntryMap::iterator itr = AuctionsMap.begin(); itr != AuctionsMap.end();)
@@ -649,6 +665,27 @@ void AuctionHouseObject::Update()
         ///- cancel the auction if there was no bidder and clear the auction
         else
         {
+            AuctionEntry* expired = itr->second;
+            if (!expired->owner && !expired->bid && !expired->bidder && expired->itemGuidLow)
+            {
+                if (Item* item = sAuctionMgr.GetAItem(expired->itemGuidLow))
+                {
+                    if (pending)
+                    {
+                        stockIds += ',';
+                        itemIds += ',';
+                    }
+                    stockIds += std::to_string(expired->Id);
+                    itemIds += std::to_string(expired->itemGuidLow);
+                    sAuctionMgr.RemoveAItem(expired->itemGuidLow);
+                    delete item;
+                    delete expired;
+                    AuctionsMap.erase(itr++);
+                    if (++pending == 128)
+                        flushStock();
+                    continue;
+                }
+            }
             sAuctionMgr.SendAuctionExpiredMail(itr->second);
 
             itr->second->DeleteFromDB();
@@ -657,6 +694,7 @@ void AuctionHouseObject::Update()
             AuctionsMap.erase(itr++);
         }
     }
+    flushStock();
 }
 
 void AuctionHouseObject::BuildListBidderItems(WorldPacket& data, Player* player, uint32 listfrom, uint32& count, uint32& totalcount)

@@ -28,6 +28,7 @@
 #include <mimalloc-stats.h>
 #endif
 #include "World/World.h"
+#include "World/StartupTerrain.h"
 #include "Database/DatabaseEnv.h"
 #include "Config/Config.h"
 #include "Platform/Define.h"
@@ -1032,6 +1033,17 @@ void World::SetInitialWorldSettings()
     ///- Initialize config settings
     LoadConfigSettings();
 
+    // Overlap cold terrain reads with independent DBC and SQL work. Keep map
+    // initialization ordered and finish all reads before enabling player logins.
+#ifdef _WIN32
+    constexpr int defaultReaders = 4;
+#else
+    constexpr int defaultReaders = 0;
+#endif
+    ManTech::StartupTerrain terrainReadAhead(GetDataPath(),
+        sConfig.GetIntDefault("Startup.TerrainReaders", defaultReaders),
+        sConfig.GetIntDefault("Startup.TerrainReadMiB", 2048));
+
     ///- Check the existence of the map files for all races start areas.
     if (!MapManager::ExistMapAndVMap(0, -6240.32f, 331.033f) ||                     // Dwarf/ Gnome
             !MapManager::ExistMapAndVMap(0, -8949.95f, -132.493f) ||                // Human
@@ -1570,6 +1582,7 @@ void World::SetInitialWorldSettings()
     sOutdoorPvPMgr.InitOutdoorPvP();
 
     ///- Initialize MapManager
+    sLog.outString("STARTUP_TERRAIN before_maps files=%u MiB=%u", terrainReadAhead.files(), terrainReadAhead.mib());
     sLog.outString("Starting Map System");
     { LifecyclePhase phase("startup.continents"); sMapMgr.Initialize(); }
     sLog.outString();
@@ -1672,6 +1685,9 @@ void World::SetInitialWorldSettings()
     sModuleMgr.OnWorldInitialized();
 #endif
 
+    terrainReadAhead.stop();
+    sLog.outString("STARTUP_TERRAIN complete files=%u MiB=%u errors=%u",
+        terrainReadAhead.files(), terrainReadAhead.mib(), terrainReadAhead.failures());
     sLog.outString("---------------------------------------");
     sLog.outString("      CMANGOS: World initialized       ");
     sLog.outString("---------------------------------------");
